@@ -8,7 +8,7 @@ import { digest, pkceDigest, secret } from '../auth/crypto.js';
 import { HttpError, redirect, string, uuid } from '../http.js';
 import { scope } from './credentials.js';
 import { allowedCallback, allowedClientCallback, geminiEnabled } from './callbacks.js';
-import { isLoopbackRedirect, validGeminiRegistration } from './redirect-policy.js';
+import { geminiRedirectId, isLoopbackRedirect, validGeminiRegistration } from './redirect-policy.js';
 
 export const oauthApi = Router();
 export const oauthWeb = Router();
@@ -89,12 +89,25 @@ oauthApi.post('/oauth/register', oauthLimit, express.json({ limit: '12kb' }), as
   });
 });
 
-function oauthRedirect(res, params, values) {
+function oauthRedirect(res, params, values, post = false) {
   const url = new URL(params.redirect_uri);
   for (const [key, value] of Object.entries({ ...values, iss: config.origin, state: params.state })) {
     if (value !== undefined) url.searchParams.set(key, value);
   }
-  redirect(res, url.href);
+  if (post && geminiRedirectId(params.redirect_uri)) {
+    // Chromium evaluates form-action against the whole form submission's
+    // redirect chain. Google's relay redirects to a second origin. Complete
+    // the form POST with a new document, then navigate normally; no CSP
+    // relaxation or extra redirect destinations are needed.
+    const href = url.href.replaceAll('&', '&amp;').replaceAll('"', '&quot;')
+      .replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+    return res.set({
+      'Cache-Control': 'no-store',
+      'Referrer-Policy': 'no-referrer',
+      'Content-Security-Policy': "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    }).type('html').send(`<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Volviendo a Gemini</title><meta http-equiv="refresh" content="0;url=${href}"></head><body><main><h1>Volviendo a Gemini</h1><p>Si la ventana no continúa automáticamente, <a href="${href}" rel="noreferrer">volver a Gemini</a>.</p></main></body></html>`);
+  }
+  return redirect(res, url.href);
 }
 
 async function authorization(req, res, params, post = false) {
@@ -103,18 +116,22 @@ async function authorization(req, res, params, post = false) {
     throw new HttpError(400, 'La aplicación solicitante o su URL de retorno no están autorizadas.');
   }
   if (!validState(params.state)) throw new HttpError(400, 'La solicitud OAuth requiere un estado válido (hasta 4 KiB codificados). Inicia la conexión nuevamente desde tu asistente.');
-  if (params.response_type !== 'code') return oauthRedirect(res, params, { error: 'unsupported_response_type' });
+  if (params.response_type !== 'code') return oauthRedirect(res, params, { error: 'unsupported_response_type' }, post);
   if (!resourceMatches(params.resource) || params.code_challenge_method !== 'S256' || !codeIsValid(params.code_challenge)) {
-    return oauthRedirect(res, params, { error: 'invalid_request' });
+    return oauthRedirect(res, params, { error: 'invalid_request' }, post);
   }
   if (params.scope !== undefined && params.scope !== scope && params.scope !== '') {
-    return oauthRedirect(res, params, { error: 'invalid_scope' });
+    return oauthRedirect(res, params, { error: 'invalid_scope' }, post);
   }
   if (!req.user) return redirect(res, '/login?next=' + encodeURIComponent('/oauth/authorize?' + new URLSearchParams(params).toString()));
-  if (!privileged(req.user) || (post && req.body.decision !== 'allow')) return oauthRedirect(res, params, { error: 'access_denied' });
+  if (!privileged(req.user) || (post && req.body.decision !== 'allow')) return oauthRedirect(res, params, { error: 'access_denied' }, post);
   if (!post) {
-    const csp = res.get('Content-Security-Policy');
-    res.set('Content-Security-Policy', csp.replace("form-action 'self'", "form-action 'self' " + new URL(params.redirect_uri).origin));
+    // Gemini's form submits only to Awasa and completes with the bridge
+    // document, so keep the original self-only form-action directive.
+    if (!geminiRedirectId(params.redirect_uri)) {
+      const csp = res.get('Content-Security-Policy');
+      res.set('Content-Security-Policy', csp.replace("form-action 'self'", "form-action 'self' " + new URL(params.redirect_uri).origin));
+    }
     return res.render('oauth-consent', { title: 'Autorizar conexión', params, client, callbackHost: new URL(params.redirect_uri).host, localCallback: isLoopbackRedirect(params.redirect_uri) });
   }
   const code = secret();
@@ -124,7 +141,7 @@ async function authorization(req, res, params, post = false) {
     await all('INSERT INTO oauth_codes (token_hash, user_id, client_id, redirect_uri, challenge, expires_at) VALUES (?, ?, ?, ?, ?, DATE_ADD(UTC_TIMESTAMP(), INTERVAL 5 MINUTE))',
       [digest(code), req.user.id, client.id, params.redirect_uri, params.code_challenge], connection);
   });
-  oauthRedirect(res, params, { code });
+  oauthRedirect(res, params, { code }, post);
 }
 
 const authKeys = ['client_id', 'redirect_uri', 'state', 'response_type', 'resource', 'code_challenge_method', 'code_challenge', 'scope'];

@@ -116,7 +116,20 @@ test('Gemini DCR over HTTP: owner switch, independent confidential clients, cons
   const longState=randomBytes(834).toString('base64url');
   const params=(client,redirect_uri)=>({client_id:client.client_id,redirect_uri,response_type:'code',state:longState,code_challenge_method:'S256',code_challenge:pkceDigest(verifier)});
   const authorize=(client,uri,decision='allow')=>post('/oauth/authorize',{...params(client,uri),decision});
-  const extractCode=response=>new URL(response.headers.get('location')).searchParams.get('code');
+  const bridgeTarget=async response=>{
+    assert.equal(response.status,200);
+    assert.equal(response.headers.get('location'),null);
+    assert.equal(response.headers.get('cache-control'),'no-store');
+    assert.equal(response.headers.get('referrer-policy'),'no-referrer');
+    assert.match(response.headers.get('content-security-policy'),/form-action 'none'/);
+    const html=await response.text();
+    const meta=html.match(/<meta http-equiv="refresh" content="0;url=([^"]+)">/);
+    const link=html.match(/<a href="([^"]+)" rel="noreferrer">/);
+    assert.ok(meta);
+    assert.equal(link?.[1],meta[1]);
+    assert.doesNotMatch(html,/<script|<form/i);
+    return new URL(meta[1].replaceAll('&amp;','&').replaceAll('&quot;','"').replaceAll('&lt;','<').replaceAll('&gt;','>'));
+  };
   const exchange=(client,code,uri,extra={})=>post('/oauth/token',{grant_type:'authorization_code',client_id:client.client_id,...(client.client_secret&&{client_secret:client.client_secret}),redirect_uri:uri,code,code_verifier:verifier,...extra});
   const refresh=(client,token)=>post('/oauth/token',{grant_type:'refresh_token',client_id:client.client_id,...(client.client_secret&&{client_secret:client.client_secret}),refresh_token:token});
   const check=token=>fetch(origin+'/check',{headers:{Authorization:'Bearer '+token}});
@@ -137,7 +150,7 @@ test('Gemini DCR over HTTP: owner switch, independent confidential clients, cons
     // Reproduce the initial Gemini GET as an unauthenticated visitor, then the
     // login continuation and consent GET. No external Google request is made.
     loggedIn=null;
-    const encodedState = longState + ' +%&= ';
+    const encodedState = longState + ' +%&= <script> "quoted" ';
     const authorizationQuery = new URLSearchParams({...params(client,uris[1]),state:encodedState});
     const attempt=await fetch(origin+'/oauth/authorize?'+authorizationQuery,{redirect:'manual'});
     assert.equal(attempt.status,303);
@@ -151,11 +164,13 @@ test('Gemini DCR over HTTP: owner switch, independent confidential clients, cons
     loggedIn='admin';
     const afterLogin=await fetch(loginUrl,{redirect:'manual'});
     assert.equal(afterLogin.headers.get('location'),nextPath);
-    const consentView=await (await fetch(origin+nextPath)).json();
+    const consentResponse=await fetch(origin+nextPath);
+    assert.equal(consentResponse.headers.get('content-security-policy'),"form-action 'self'");
+    const consentView=await consentResponse.json();
     assert.equal(consentView.view,'oauth-consent');
     assert.equal(consentView.params.state,encodedState);
     const specialConsent=await post('/oauth/authorize',{...consentView.params,decision:'deny'});
-    assert.equal(new URL(specialConsent.headers.get('location')).searchParams.get('state'),encodedState);
+    assert.equal((await bridgeTarget(specialConsent)).searchParams.get('state'),encodedState);
     // Bounded, mandatory state: reject missing, duplicate, empty, overlong
     // and control-character input, without silently truncating anything.
     const query = new URLSearchParams(params(client,uris[0]));
@@ -169,11 +184,16 @@ test('Gemini DCR over HTTP: owner switch, independent confidential clients, cons
     assert.equal((await fetch(origin+'/oauth/authorize?'+query,{redirect:'manual'})).status,400);
     query.set('state','x'.repeat(4096));
     assert.equal((await fetch(origin+'/oauth/authorize?'+query,{redirect:'manual'})).status,200);
-    const denied=await authorize(client,uris[0],'deny');assert.equal(new URL(denied.headers.get('location')).searchParams.get('error'),'access_denied');
-    assert.equal(new URL(denied.headers.get('location')).searchParams.get('state'),longState);
-    const auth=await authorize(client,uris[1]);assert.equal(auth.status,303);
-    assert.equal(new URL(auth.headers.get('location')).searchParams.get('state'),longState);
-    const code=extractCode(auth);assert.ok(code);
+    const denied=await bridgeTarget(await authorize(client,uris[0],'deny'));
+    assert.equal(denied.origin+denied.pathname,uris[0]);
+    assert.equal(denied.searchParams.get('error'),'access_denied');
+    assert.equal(denied.searchParams.get('state'),longState);
+    assert.equal(denied.searchParams.has('code'),false);
+    const approved=await bridgeTarget(await authorize(client,uris[1]));
+    assert.equal(approved.origin+approved.pathname,uris[1]);
+    assert.equal(approved.searchParams.get('state'),longState);
+    const code=approved.searchParams.get('code');assert.ok(code);
+    assert.equal(approved.searchParams.has('client_secret'),false);
     assert.equal((await exchange(client,code,uris[1],{client_secret:second.client_secret})).status,400);
     assert.equal((await exchange({...client,client_secret:undefined},code,uris[1])).status,400);
     assert.equal((await exchange(client,code,uris[0])).status,400);
@@ -187,10 +207,14 @@ test('Gemini DCR over HTTP: owner switch, independent confidential clients, cons
     roles.admin='core';assert.equal((await check(rotated.access_token)).status,401);
     assert.equal((await refresh(client,rotated.refresh_token)).status,400);
     roles.admin='admin';
-    const pending=extractCode(await authorize(second,otherUris[0]));assert.ok(pending);
+    const pending=(await bridgeTarget(await authorize(second,otherUris[0]))).searchParams.get('code');assert.ok(pending);
     // Existing manual clients are independent of the Gemini switch.
     const manual=await (await register([legacy],'none')).json();
-    const manualCode=extractCode(await authorize(manual,legacy));
+    const manualConsent=await fetch(origin+'/oauth/authorize?'+new URLSearchParams(params(manual,legacy)));
+    assert.equal(manualConsent.headers.get('content-security-policy'),"form-action 'self' "+new URL(legacy).origin);
+    const manualResponse=await authorize(manual,legacy);
+    assert.equal(manualResponse.status,303);
+    const manualCode=new URL(manualResponse.headers.get('location')).searchParams.get('code');
     const manualToken=await (await exchange(manual,manualCode,legacy)).json();
     assert.equal((await check(manualToken.access_token)).status,204);
     loggedIn='owner';assert.equal((await toggle('disable')).status,303);

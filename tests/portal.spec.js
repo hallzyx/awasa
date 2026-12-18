@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { createHash, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
@@ -470,13 +471,14 @@ test('un nuevo proveedor OAuth se autoriza desde el panel y cada admin conecta s
   }
 });
 
-test('Gemini: owner habilita DCR, cliente de seis destinos obtiene y revoca un token con state largo', async ({ page, browser, request }) => {
+test('Gemini: owner habilita DCR, cliente de seis destinos completa el salto del relay y revoca un token con state largo', async ({ page, browser, request }) => {
   await signIn(page);
   await page.goto('/dashboard/integrations');
   const csrf = await page.locator('form[action="/logout"] input[name="_csrf"]').inputValue();
   const toggle = decision => page.request.post('/dashboard/integrations/providers/gemini', { maxRedirects: 0, form: {_csrf:csrf,decision} });
   const disabledInitially = await page.getByRole('button',{name:'Habilitar Gemini',exact:true}).count() === 1;
-  // Use only a disposable test database. No navigation requests are sent to Google.
+  // Use only a disposable test database. The Google relay is intercepted, and
+  // its second navigation hop terminates at a local server on a distinct origin.
   const randomId = randomBytes(12).toString('hex');
   const uris = ['','-sandbox','-test'].flatMap(host => ['r','a'].map(path =>
     'https://oauth-redirect'+host+'.googleusercontent.com/'+path+'/user_bound_custom-mcp-'+randomId));
@@ -485,6 +487,13 @@ test('Gemini: owner habilita DCR, cliente de seis destinos obtiene y revoca un t
       grant_types:['authorization_code','refresh_token'],response_types:['code']}});
   }
   const oauthPage = await browser.newPage({baseURL:origin});
+  const completion = createServer((req,res)=>{
+    res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});
+    res.end('<h1>Gemini mock listo</h1>');
+  });
+  await new Promise((resolve,reject)=>completion.once('error',reject).listen(0,'127.0.0.1',resolve));
+  const completionUrl = 'http://127.0.0.1:'+completion.address().port+'/gemini-complete';
+  let target;
   try {
     expect((await toggle('disable')).status()).toBe(303);
     expect((await submitRegistration()).status()).toBe(400);
@@ -506,10 +515,20 @@ test('Gemini: owner habilita DCR, cliente de seis destinos obtiene y revoca un t
     await oauthPage.getByRole('button',{name:'Iniciar sesión'}).click();
     await expect(oauthPage.getByRole('heading',{name:'Autorizar conexión MCP'})).toBeVisible();
     await expect(oauthPage.locator('input[name="state"]')).toHaveValue(params.state);
-    const consentCsrf = await oauthPage.locator('input[name="_csrf"]').inputValue();
-    const consent = await oauthPage.request.post('/oauth/authorize',{maxRedirects:0,form:{...params,_csrf:consentCsrf,decision:'allow'}});
-    expect(consent.status()).toBe(303);
-    const target = new URL(consent.headers().location);
+    await oauthPage.route(url=>url.origin+url.pathname===uris[1],async route=>{
+      target=new URL(route.request().url());
+      // A genuine HTTP redirect to a different origin, without sending a
+      // real authorization code or state to Google or any external service.
+      await route.fulfill({status:302,headers:{location:completionUrl},body:''});
+    });
+    const consentResponse=oauthPage.waitForResponse(response=>response.request().method()==='POST'&&new URL(response.url()).pathname==='/oauth/authorize');
+    await oauthPage.getByRole('button',{name:'Autorizar conexión'}).click();
+    const consent=await consentResponse;
+    expect(consent.status()).toBe(200);
+    expect(await consent.headerValue('cache-control')).toBe('no-store');
+    await expect(oauthPage).toHaveURL(completionUrl);
+    await expect(oauthPage.getByText('Gemini mock listo')).toBeVisible();
+    expect(target).toBeDefined();
     expect(target.origin+target.pathname).toBe(uris[1]);
     expect(target.searchParams.get('state')).toBe(params.state);
     const form={grant_type:'authorization_code',client_id,client_secret,redirect_uri:uris[1],code:target.searchParams.get('code'),code_verifier:verifier};
@@ -525,6 +544,8 @@ test('Gemini: owner habilita DCR, cliente de seis destinos obtiene y revoca un t
     expect((await request.post('/oauth/token',{form:{grant_type:'refresh_token',client_id,client_secret,refresh_token:token.refresh_token}})).status()).toBe(400);
   } finally {
     await oauthPage.close();
+    completion.closeAllConnections();
+    await new Promise(resolve=>completion.close(resolve));
     await toggle(disabledInitially?'disable':'enable');
   }
 });
