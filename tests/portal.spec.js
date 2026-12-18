@@ -415,7 +415,7 @@ test('un nuevo proveedor OAuth se autoriza desde el panel y cada admin conecta s
       await expect(guides.locator('summary').getByText(provider, { exact: true })).toHaveCount(0);
     }
     await guides.locator('summary').filter({ hasText: 'Gemini' }).click();
-    await expect(guides.getByText('no forma parte del piloto en Perú', { exact: false })).toBeVisible();
+    await expect(guides.getByText('El propietario debe habilitar Gemini una sola vez', { exact: false })).toBeVisible();
     await guides.locator('summary').filter({ hasText: 'Otros clientes' }).click();
     const prompt = guides.locator('#mcp-setup-prompt');
     await expect(prompt).toBeVisible();
@@ -467,6 +467,56 @@ test('un nuevo proveedor OAuth se autoriza desde el panel y cada admin conecta s
   } finally {
     await client?.close();
     await admin.close();
+  }
+});
+
+test('Gemini: owner habilita DCR, cliente de seis destinos obtiene y revoca un token', async ({ page, request }) => {
+  await signIn(page);
+  await page.goto('/dashboard/integrations');
+  const csrf = await page.locator('form[action="/logout"] input[name="_csrf"]').inputValue();
+  const toggle = decision => page.request.post('/dashboard/integrations/providers/gemini', { maxRedirects: 0, form: {_csrf:csrf,decision} });
+  const disabledInitially = await page.getByRole('button',{name:'Habilitar Gemini',exact:true}).count() === 1;
+  // Use only a disposable test database. No navigation requests are sent to Google.
+  const randomId = randomBytes(12).toString('hex');
+  const uris = ['','-sandbox','-test'].flatMap(host => ['r','a'].map(path =>
+    'https://oauth-redirect'+host+'.googleusercontent.com/'+path+'/user_bound_custom-mcp-'+randomId));
+  function submitRegistration() {
+    return request.post('/oauth/register',{data:{client_name:'Google',redirect_uris:uris,token_endpoint_auth_method:'client_secret_post',
+      grant_types:['authorization_code','refresh_token'],response_types:['code']}});
+  }
+  try {
+    expect((await toggle('disable')).status()).toBe(303);
+    expect((await submitRegistration()).status()).toBe(400);
+    await page.reload();
+    await page.getByRole('button',{name:'Habilitar Gemini',exact:true}).click();
+    await expect(page.getByRole('button',{name:'Deshabilitar Gemini',exact:true})).toBeVisible();
+    const registered = await submitRegistration();
+    expect(registered.status()).toBe(201);
+    const {client_id,client_secret,redirect_uris} = await registered.json();
+    expect(redirect_uris).toEqual(uris);
+    expect(client_secret).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    const verifier = randomBytes(32).toString('base64url');
+    const params = {client_id,redirect_uri:uris[1],response_type:'code',state:'gemini-e2e',
+      code_challenge_method:'S256',code_challenge:createHash('sha256').update(verifier).digest('base64url'),scope:'recruitment:read'};
+    await page.goto('/oauth/authorize?'+new URLSearchParams(params));
+    await expect(page.getByRole('heading',{name:'Autorizar conexión MCP'})).toBeVisible();
+    const consent = await page.request.post('/oauth/authorize',{maxRedirects:0,form:{...params,_csrf:csrf,decision:'allow'}});
+    expect(consent.status()).toBe(303);
+    const target = new URL(consent.headers().location);
+    expect(target.origin+target.pathname).toBe(uris[1]);
+    const form={grant_type:'authorization_code',client_id,client_secret,redirect_uri:uris[1],code:target.searchParams.get('code'),code_verifier:verifier};
+    expect((await request.post('/oauth/token',{form:{...form,redirect_uri:uris[0]}})).status()).toBe(400);
+    const exchanged=await request.post('/oauth/token',{form});
+    expect(exchanged.status()).toBe(200);
+    const token=await exchanged.json();
+    const mcp=await mcpClient(token.access_token);
+    try { expect((await mcp.listTools()).tools.length).toBeGreaterThan(0); }
+    finally { await mcp.close(); }
+    expect((await toggle('disable')).status()).toBe(303);
+    expect((await request.get('/mcp',{headers:{Authorization:'Bearer '+token.access_token}})).status()).toBe(401);
+    expect((await request.post('/oauth/token',{form:{grant_type:'refresh_token',client_id,client_secret,refresh_token:token.refresh_token}})).status()).toBe(400);
+  } finally {
+    await toggle(disabledInitially?'disable':'enable');
   }
 });
 

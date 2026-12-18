@@ -43,9 +43,11 @@ test('pilot catalog prioritizes web apps and uses the actual endpoint in a safe 
     assert.ok(p.steps.some(step => step.includes('cuenta de Awasa')));
   }
   const gemini = providers.find(p => p.id === 'gemini');
-  assert.match(gemini.note, /EE\. UU\./);
-  assert.match(gemini.note, /no está validada/);
+  assert.match(gemini.note, /habilitar Gemini una sola vez/);
   assert.equal(gemini.steps, undefined);
+  const enabled = connectionProviders(endpoint, { geminiEnabled: true }).find(p => p.id === 'gemini');
+  assert.match(enabled.surface, /OAuth/);
+  assert.ok(enabled.steps.some(step => step.includes('vacíos')));
   const other = providers.find(p => p.id === 'other');
   assert.ok(other.prompt.includes(endpoint));
   for (const requirement of ['Streamable HTTP','DCR','PKCE S256','URI de retorno exacta','confirmación','secreto local','No la solicites en el chat','tools/list','sin recuperar datos de postulantes']) {
@@ -73,7 +75,7 @@ test('HTTP registration and revocation: owner enables provider, admin cannot cha
       assert.match(sql,/m.kind = 'oauth'/); assert.equal(params[0],callback); revokeCount++;
       return [{affectedRows:1}];
     }
-    if (sql.includes('DELETE FROM oauth_codes')) return [{}];
+    if (sql.includes('DELETE oc FROM oauth_codes')) return [{}];
     if (sql.includes('DELETE FROM oauth_redirects')) { redirects.delete(callback); return [{}]; }
     if (sql.includes('INSERT INTO audit_events')) return [{}];
     if (sql.includes('FROM mcp_keys m JOIN users')) return [[{id:'key',user_id:'user',base_role:'admin',status:'active',kind,redirect_uri:callback}]];

@@ -18,3 +18,18 @@ export function validRedirectUri(value) {
 export function isLoopbackRedirect(value) {
   return validRedirectUri(value) && value.startsWith('http://');
 }
+
+// Gemini custom apps can register a user-bound redirect on any of Google's
+// three documented hosts, each with /r/ (redirect) or /a/. Never allow a
+// wildcard at authorization/token time; the registered URI must match exactly.
+const geminiCallback = /^https:\/\/oauth-redirect(?:-sandbox|-test)?\.googleusercontent\.com\/[ra]\/(user_bound_custom-mcp-[A-Za-z0-9_-]+)$/;
+export function geminiRedirectId(value) {
+  if (!validRedirectUri(value)) return null;
+  return geminiCallback.exec(value)?.[1] || null;
+}
+
+export function validGeminiRegistration(uris) {
+  if (!Array.isArray(uris) || !uris.length || uris.length > 6 || new Set(uris).size !== uris.length) return false;
+  const id = geminiRedirectId(uris[0]);
+  return Boolean(id && uris.every(uri => geminiRedirectId(uri) === id));
+}
