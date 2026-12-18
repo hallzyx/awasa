@@ -4,6 +4,7 @@ import { Input as BehaviorInput, InputClear, InputGroup } from '@ui-sdk/react/in
 import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/react/tabs';
 import { Search, X } from 'lucide-react';
 import { ConnectionInstructions } from './integrations';
+import { connectionProviders } from '../mcp/providers.js';
 import { Editor } from './editor';
 
 function SearchField({ query, label }) {
@@ -18,12 +19,12 @@ function SearchField({ query, label }) {
 }
 
 function ConnectionTabs({ endpoint }) {
+  const providers = connectionProviders(endpoint);
   return <Tabs defaultValue="claude" className="connection-tabs">
     <TabsList aria-label="Asistentes MCP" className="tab-list">
-      <TabsTab value="claude">Claude Code</TabsTab><TabsTab value="chatgpt">ChatGPT</TabsTab>
+      {providers.map(provider => <TabsTab key={provider.id} value={provider.id}>{provider.name}</TabsTab>)}
     </TabsList>
-    <TabsPanel value="claude"><ConnectionInstructions endpoint={endpoint} provider="claude"/></TabsPanel>
-    <TabsPanel value="chatgpt"><ConnectionInstructions endpoint={endpoint} provider="chatgpt"/></TabsPanel>
+    {providers.map(provider => <TabsPanel key={provider.id} value={provider.id}><ConnectionInstructions endpoint={endpoint} provider={provider.id}/></TabsPanel>)}
   </Tabs>;
 }
 
@@ -87,3 +88,4 @@ editorForm?.addEventListener('invalid', event => {
     parent = parent.parentElement.closest('details');
   }
 }, true);
+

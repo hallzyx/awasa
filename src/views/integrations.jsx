@@ -2,17 +2,49 @@ import { KeyRound, Plus } from 'lucide-react';
 import { Button } from './ui/button';
 import { Card } from './ui/card';
 import { Input } from './ui/input';
+import { connectionProviders } from '../mcp/providers.js';
 import { CopyButton, Csrf, date, Empty, Field, Heading, Island, SectionCard, Status } from './shared';
 
 export function ConnectionInstructions({ endpoint, provider }) {
-  if (provider === 'claude') return <><p>Genera una clave personal y guarda su valor en una variable de entorno local. Ejecuta este comando en Claude Code.</p>
-    <pre><code>{'claude mcp add --transport http aws-sbg-upc ' + endpoint + ' \\\n  --header "Authorization: Bearer $SBG_MCP_TOKEN"'}</code></pre></>;
-  return <><p>En las apps de ChatGPT, crea una conexión MCP con esta URL HTTPS y selecciona OAuth. El VPS debe tener autorizada la URL de retorno que muestre ChatGPT.</p><p>Inicia sesión en el portal y autoriza la conexión cuando ChatGPT lo solicite.</p></>;
+  const guide = connectionProviders(endpoint).find(item => item.id === provider);
+  if (!guide) return null;
+  return <div className="connection-guide">
+    <ol>{guide.steps.map(step => <li key={step}>{step}</li>)}</ol>
+    {guide.example && <pre><code>{guide.example}</code></pre>}
+    {guide.alternative && <><p>{guide.alternative}</p><pre><code>{guide.alternateExample}</code></pre></>}
+    {guide.docs && <a className="text-link" href={guide.docs} target="_blank" rel="noreferrer">Documentación del cliente</a>}
+  </div>;
 }
 
-export function Integrations({ endpoint, keys, created, csrf }) {
+function OAuthCallbacks({ callbacks, csrf, canManageCallbacks }) {
+  return <SectionCard title="Destinos OAuth autorizados" description={canManageCallbacks
+    ? 'Autoriza la URL de retorno exacta de un cliente nuevo sin redesplegar Awasa.'
+    : 'Los clientes que usan OAuth necesitan una URL de retorno autorizada por el propietario.'}>
+    {canManageCallbacks && <form method="post" action="/dashboard/integrations/callbacks" className="stack">
+      <Csrf value={csrf}/>
+      <div className="field-grid">
+        <Field label="Nombre del cliente" name="callback-label"><Input name="label" id="callback-label" required minLength={2} maxLength={100} placeholder="Ej. Claude Code"/></Field>
+        <Field label="URI de retorno OAuth" name="callback-url"><Input name="redirect_uri" id="callback-url" required type="url" maxLength={512} placeholder="https://…/callback"/></Field>
+      </div>
+      <p className="muted">HTTPS o HTTP loopback con puerto explícito. Copia la URL exacta desde la configuración del cliente. Autoriza únicamente destinos de confianza.</p>
+      <Button type="submit" className="self-start"><Plus/> Autorizar destino</Button>
+    </form>}
+    {callbacks.length ? <div className="table-wrap"><table>
+      <thead><tr><th>Cliente</th><th>URI de retorno</th><th>Origen</th>{canManageCallbacks && <th><span className="sr-only">Acciones</span></th>}</tr></thead>
+      <tbody>{callbacks.map(callback => <tr key={callback.redirect_uri}>
+        <td><strong>{callback.label}</strong></td><td><code className="callback-uri">{callback.redirect_uri}</code></td>
+        <td>{callback.managed ? 'Panel' : 'Servidor'}</td>
+        {canManageCallbacks && <td>{callback.managed && <form method="post" action={'/dashboard/integrations/callbacks/' + callback.id + '/remove'} data-confirm="¿Retirar este destino y revocar todas las conexiones OAuth que lo usan?">
+          <Csrf value={csrf}/><Button variant="outline" size="sm" aria-label={'Retirar ' + callback.label}>Retirar</Button>
+        </form>}</td>}
+      </tr>)}</tbody>
+    </table></div> : <Empty Icon={KeyRound} title="Sin destinos OAuth autorizados">Los clientes con clave personal no requieren un destino OAuth.</Empty>}
+  </SectionCard>;
+}
+
+export function Integrations({ endpoint, keys, created, csrf, callbacks = [], canManageCallbacks = false }) {
   return <>
-    <Heading title="Integraciones MCP" description="Conecta un asistente para consultar métricas y revisar respuestas autorizadas."/>
+    <Heading title="Integraciones MCP" description="Conecta tu agente preferido con tu propia cuenta de Awasa."/>
     <Card className="public-link-card"><div className="link-icon"><KeyRound size={20}/></div>
       <div><strong>Endpoint del servidor</strong><code id="mcp-endpoint">{endpoint}</code></div><CopyButton target="mcp-endpoint" label="Copiar URL"/>
     </Card>
@@ -21,19 +53,19 @@ export function Integrations({ endpoint, keys, created, csrf }) {
       <CopyButton target="mcp-secret" label="Copiar clave"/>
     </Card>}
     <div className="split">
-      <SectionCard title="Conectar un asistente" description="Los asistentes pueden consultar datos con acceso de solo lectura.">
+      <SectionCard title="Conectar un asistente" description="Un endpoint para clientes compatibles con MCP remoto. Acceso de solo lectura.">
         <Island name="connection" props={{ endpoint }}>
-          <div className="stack"><div><h3>Claude Code</h3><ConnectionInstructions endpoint={endpoint} provider="claude"/></div>
-          <div><h3>ChatGPT</h3><ConnectionInstructions endpoint={endpoint} provider="chatgpt"/></div></div>
+          <div className="stack">{connectionProviders(endpoint).map(provider => <div key={provider.id}><h3>{provider.name}</h3><ConnectionInstructions endpoint={endpoint} provider={provider.id}/></div>)}</div>
         </Island>
       </SectionCard>
-      <SectionCard title="Generar clave personal" description="Vigencia de 30 días. Puedes revocarla en cualquier momento.">
+      <SectionCard title="Generar clave personal" description="Una clave por cliente, válida 30 días. Guarda el valor como secreto y revócalo si dejas de usarlo.">
         <form method="post" className="stack" action="/dashboard/integrations/keys"><Csrf value={csrf}/>
           <Field label="Nombre de la clave" name="key-label"><Input name="label" id="key-label" required minLength={2} maxLength={100} placeholder="Ej. Claude Code personal"/></Field>
           <Button className="self-start"><Plus/> Generar clave</Button>
         </form>
       </SectionCard>
     </div>
+    <OAuthCallbacks callbacks={callbacks} csrf={csrf} canManageCallbacks={canManageCallbacks}/>
     <SectionCard title="Mis claves y conexiones">
       {keys.length ? <div className="table-wrap"><table>
         <thead><tr><th>Nombre</th><th>Tipo</th><th>Vence</th><th>Estado</th><th><span className="sr-only">Acciones</span></th></tr></thead>
@@ -49,3 +81,4 @@ export function Integrations({ endpoint, keys, created, csrf }) {
     </SectionCard>
   </>;
 }
+

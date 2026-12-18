@@ -45,26 +45,47 @@ El propietario y los administradores pueden pulsar **Exportar respuestas (CSV)**
 
 ## MCP
 
-En **Integraciones MCP**, el propietario y cada administrador pueden generar una clave personal de 30 días. Copia la clave cuando se muestra para guardarla como secreto local. También se pueden revocar las conexiones OAuth en esta pantalla.
+Awasa ofrece un **único servidor MCP remoto** en `/mcp` (Streamable HTTP, herramientas de solo lectura), independiente del agente elegido. Todos los clientes usan el mismo RBAC y el consentimiento por ficha. Cada owner/admin activo puede conectar uno o varios asistentes con su propia cuenta y revocar sus conexiones desde **Integraciones MCP**.
 
-### Claude Code y clientes con encabezado Bearer
+### OAuth y nuevos clientes
 
-Define `SBG_MCP_TOKEN` en tu entorno local y usa el endpoint del panel.
+Awasa admite descubrimiento OAuth, registro dinámico de clientes públicos (DCR, una URI exacta por cliente), Authorization Code con PKCE S256 y rotación de refresh tokens. No requiere claves de API de los proveedores ni un backend por marca.
+
+- El propietario autoriza la URI de retorno exacta desde **Integraciones MCP → Destinos OAuth autorizados**, sin reiniciar o redesplegar el servicio. Los administradores pueden consultar los destinos y conectar sus clientes.
+- También se mantiene `OAUTH_REDIRECT_URIS` (lista separada por comas) para las instalaciones existentes. Los destinos de esta variable son de solo lectura en el panel.
+- Se permiten HTTPS y HTTP únicamente para los hosts loopback `localhost`, `127.0.0.1` o `[::1]`, con puerto explícito entre 1024 y 65535. No se permiten comodines, fragmentos, credenciales en la URI ni esquemas personalizados.
+- Retirar un destino gestionado en el panel revoca las conexiones OAuth asociadas, invalida los códigos pendientes y bloquea futuros registros y renovaciones. No afecta a las claves personales ni a otros destinos.
+- OAuth se completa con una cuenta Awasa activa y consentimiento explícito. El nombre declarado por el cliente no acredita su identidad: revisa el dominio de retorno en la pantalla de autorización. Para loopback, autoriza solo si tú iniciaste la conexión.
+
+### ChatGPT, Claude, Claude Code, Cursor y otros
+
+El panel proporciona guías de conexión para cada tipo de cliente y una guía genérica. Todos usan la misma URL HTTPS pública del VPS:
+
+| Cliente | Conexión |
+| --- | --- |
+| ChatGPT | OAuth y registro dinámico. Autoriza la URL de retorno exacta que indique ChatGPT (por ejemplo `https://chatgpt.com/connector_platform_oauth_redirect` si es la que muestra). |
+| Claude web/Desktop | Conector personalizado remoto, OAuth y registro automático (DCR). Autoriza la URI exacta que muestre el cliente. No selecciona identidad publicada (CIMD), que Awasa no implementa. |
+| Claude Code | OAuth DCR con puerto local fijo, o clave personal Bearer. |
+| Cursor | URL remota en mcp.json; OAuth si la versión admite DCR con un callback autorizado, o clave personal si admite encabezados. |
+| Otros | Cualquier cliente compatible con Streamable HTTP y OAuth público DCR/PKCE o un encabezado Authorization Bearer. |
+
+Ejemplo Claude Code con OAuth (autoriza primero `http://localhost:8765/callback` desde el panel):
 
 ```sh
-claude mcp add --transport http aws-sbg-upc https://tu-dominio/mcp \
-  --header "Authorization: Bearer $SBG_MCP_TOKEN"
+claude mcp add --transport http --callback-port 8765 awasa https://tu-dominio/mcp
 ```
 
-[Documentación de Claude Code](https://code.claude.com/docs/en/mcp)
+En los clientes compatibles con encabezados HTTP, genera una clave personal de 30 días y guárdala de forma segura en el entorno local. Por ejemplo, con Claude Code:
 
-### ChatGPT
+```sh
+claude mcp add --transport http awasa https://tu-dominio/mcp --header "Authorization: Bearer $SBG_MCP_TOKEN"
+```
 
-El flujo utiliza OAuth con PKCE. Usa el endpoint público HTTPS en la configuración de una app MCP de ChatGPT y selecciona OAuth. Configura en `OAUTH_REDIRECT_URIS` la URL exacta que muestre ChatGPT. El servidor anuncia soporte para la identificación del emisor y registro dinámico de cliente público. Si la pantalla muestra la URL estable, añade `https://chatgpt.com/connector_platform_oauth_redirect`. Reinicia la app para cargar el cambio y completa el consentimiento con una cuenta de administración.
+La configuración de Cursor puede incluir una URL remota y, si usa una clave personal, un encabezado `Authorization` con una referencia a un secreto local. No guardes claves en código fuente ni en repositorios.
 
-El flujo de consentimiento, intercambio, rotación y revocación se puede probar con el cliente SDK y una URL de retorno de prueba. La conexión con las cuentas reales de ChatGPT y Claude Code se debe comprobar con el dominio del VPS.
+La compatibilidad depende de las capacidades de cada versión del cliente. Awasa no implementa CIMD, OAuth para clientes confidenciales ni esquemas de retorno personalizados. Estas rutas no se habilitan automáticamente; usa DCR o Bearer cuando el cliente lo permita. Prueba cada asistente con el dominio de producción antes de usar datos reales.
 
-[Documentación de OAuth de ChatGPT](https://developers.openai.com/apps-sdk/build/auth)
+Documentación: [MCP](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization), [Claude Code](https://code.claude.com/docs/en/mcp), [Claude remoto](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp), [ChatGPT OAuth](https://developers.openai.com/apps-sdk/build/auth), [Cursor](https://cursor.com/docs/context/mcp).
 
 ### Consultas y rúbricas
 
@@ -94,7 +115,7 @@ Para ejecutar Playwright, levanta una instalación independiente con una base va
 ```sh
 npm ci
 npm run build
-node --test test/recruiting.test.js
+node --test test/*.test.js
 npx playwright install chromium
 npm run test:e2e
 ```

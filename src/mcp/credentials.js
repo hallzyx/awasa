@@ -5,6 +5,7 @@ import { config } from '../config.js';
 import { lockAdmin, privileged, requireAdmin } from '../auth/access.js';
 import { digest, secret } from '../auth/crypto.js';
 import { redirect, requireInput, string } from '../http.js';
+import { allowedCallback, listCallbacks, oauthCallbacks } from './callbacks.js';
 
 export const mcpCredentials = Router();
 export const scope = 'recruitment:read';
@@ -12,9 +13,10 @@ export const resourceMetadata = config.origin + '/.well-known/oauth-protected-re
 
 export async function authentication(req, res, next) {
   const token = /^Bearer (sbg_(?:mcp|at)_[A-Za-z0-9_-]{43})$/i.exec(req.get('Authorization') || '')?.[1];
-  const key = token && await one(`SELECT m.id, m.user_id, u.base_role, u.status FROM mcp_keys m JOIN users u ON m.user_id = u.id
+  const key = token && await one(`SELECT m.id, m.user_id, m.kind, u.base_role, u.status, c.redirect_uri FROM mcp_keys m JOIN users u ON m.user_id = u.id
+     LEFT JOIN oauth_clients c ON c.id = m.client_id
      WHERE m.token_hash = ? AND m.revoked_at IS NULL AND m.expires_at > UTC_TIMESTAMP()`, [digest(token)]);
-  if (!key || !privileged(key)) {
+  if (!key || !privileged(key) || (key.kind === 'oauth' && !await allowedCallback(key.redirect_uri))) {
     return res.set('WWW-Authenticate', `Bearer resource_metadata="${resourceMetadata}", scope="${scope}"`)
       .status(401).json({ error: 'invalid_token' });
   }
@@ -26,9 +28,10 @@ async function keysPage(req, res, created = null) {
   const keys = await all(`SELECT id, label, tail, kind, COALESCE(refresh_expires_at, expires_at) AS valid_until, revoked_at,
     COALESCE(refresh_expires_at, expires_at) <= UTC_TIMESTAMP() AS expired
     FROM mcp_keys WHERE user_id = ? ORDER BY created_at DESC LIMIT 100`, [req.user.id]);
-  res.render('integrations', { title: 'Integraciones MCP', endpoint: config.resource, keys, created });
+  res.render('integrations', { title: 'Integraciones MCP', endpoint: config.resource, keys, created, callbacks: await listCallbacks(), canManageCallbacks: req.user.base_role === 'owner' });
 }
 
+mcpCredentials.use(oauthCallbacks);
 mcpCredentials.get('/integrations', requireAdmin, (req, res) => keysPage(req, res));
 mcpCredentials.post('/integrations/keys', requireAdmin, async (req, res) => {
   const label = string(req.body.label);
