@@ -57,18 +57,18 @@ Awasa admite descubrimiento OAuth, registro dinámico de clientes públicos (DCR
 - Retirar un destino gestionado en el panel revoca las conexiones OAuth asociadas, invalida los códigos pendientes y bloquea futuros registros y renovaciones. No afecta a las claves personales ni a otros destinos.
 - OAuth se completa con una cuenta Awasa activa y consentimiento explícito. El nombre declarado por el cliente no acredita su identidad: revisa el dominio de retorno en la pantalla de autorización. Para loopback, autoriza solo si tú iniciaste la conexión.
 
-### ChatGPT, Claude, Claude Code, Antigravity, Cursor y otros
+### ChatGPT, Claude y otros clientes MCP
 
-El panel proporciona guías de conexión para cada tipo de cliente y una guía genérica. Todos usan la misma URL HTTPS pública del VPS:
+El panel prioriza ChatGPT y Claude, muestra una nota de disponibilidad de Gemini y ofrece un prompt copiable para que cualquier agente técnico compatible prepare su configuración. El catálogo de guías es de presentación: no limita ni revoca los clientes existentes. Todos los clientes compatibles usan la misma URL HTTPS pública del VPS:
 
 | Cliente | Conexión |
 | --- | --- |
-| ChatGPT | OAuth y registro dinámico. Autoriza la URL de retorno exacta que indique ChatGPT (por ejemplo `https://chatgpt.com/connector_platform_oauth_redirect` si es la que muestra). |
+| ChatGPT web/escritorio | OAuth y registro dinámico. Autoriza la URL de retorno exacta que indique ChatGPT (por ejemplo `https://chatgpt.com/connector_platform_oauth_redirect` si es la que muestra). |
 | Claude web/Desktop | Conector personalizado remoto, OAuth y registro automático (DCR). Autoriza la URI exacta que muestre el cliente. No selecciona identidad publicada (CIMD), que Awasa no implementa. |
-| Claude Code | OAuth DCR con puerto local fijo, o clave personal Bearer. |
-| Google Antigravity | App, IDE, CLI y Remote Agents: URL remota con OAuth DCR; autoriza los callbacks local y remoto una sola vez. |
-| Cursor | URL remota en mcp.json; OAuth si la versión admite DCR con un callback autorizado, o clave personal si admite encabezados. |
+| Gemini web/móvil | Conectores personalizados disponibles solo bajo las condiciones de Google (EE. UU., cuenta personal, mayores de 18 años e inglés). OAuth con Awasa aún no validado; fuera del piloto. |
 | Otros | Cualquier cliente compatible con Streamable HTTP y OAuth público DCR/PKCE o un encabezado Authorization Bearer. |
+
+La guía genérica sirve también para Claude Code, Antigravity y Cursor. **Referencias técnicas para administradores:**
 
 Ejemplo Claude Code con OAuth (autoriza primero `http://localhost:8765/callback` desde el panel):
 
@@ -85,6 +85,8 @@ claude mcp add --transport http awasa https://tu-dominio/mcp --header "Authoriza
 Para Antigravity, añade `{"mcpServers":{"awasa":{"serverUrl":"https://tu-dominio/mcp"}}}` a su configuración de MCP local. Los callbacks oficiales son `https://antigravity.google/oauth-callback` y `https://antigravity.google.com/oauth/callback`. Consulta su [documentación MCP](https://antigravity.google/docs/mcp/) para conectar agentes remotos.
 
 La configuración de Cursor puede incluir una URL remota y, si usa una clave personal, un encabezado `Authorization` con una referencia a un secreto local. No guardes claves en código fuente ni en repositorios.
+
+Consulta la [disponibilidad de conectores personalizados de Gemini](https://support.google.com/gemini/answer/17209137). Los callbacks OAuth de Gemini son distintos de Antigravity; no se habilitan comodines.
 
 La compatibilidad depende de las capacidades de cada versión del cliente. Awasa no implementa CIMD, OAuth para clientes confidenciales ni esquemas de retorno personalizados. Estas rutas no se habilitan automáticamente; usa DCR o Bearer cuando el cliente lo permita. Prueba cada asistente con el dominio de producción antes de usar datos reales.
 

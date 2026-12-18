@@ -34,16 +34,26 @@ test('existing environment allowlist and database destinations have exact matchi
   assert.equal(await allowedCallback('http://example.test:8765/callback'), false);
 });
 
-test('provider guides are data-driven and never generate real keys', () => {
-  const providers = connectionProviders('https://awasa.example.test/mcp');
-  assert.deepEqual(providers.map(p => p.name), ['Claude Code', 'ChatGPT', 'Claude', 'Google Antigravity', 'Cursor', 'Otros clientes']);
-  assert.match(providers[0].example, /--callback-port 8765/);
-  const antigravity = providers.find(p => p.id === 'antigravity');
-  assert.equal(JSON.parse(antigravity.example).mcpServers.awasa.serverUrl, 'https://awasa.example.test/mcp');
-  assert.ok(antigravity.steps.some(step => step.includes('https://antigravity.google/oauth-callback') && step.includes('https://antigravity.google.com/oauth/callback')));
-  const cursor = providers.find(p => p.id === 'cursor');
-  assert.equal(JSON.parse(cursor.example).mcpServers.awasa.url, 'https://awasa.example.test/mcp');
-  assert.equal(JSON.parse(cursor.alternateExample).mcpServers.awasa.headers.Authorization, 'Bearer ${env:SBG_MCP_TOKEN}');
+test('pilot catalog prioritizes web apps and uses the actual endpoint in a safe generic prompt', () => {
+  const endpoint = 'https://awasa.example.test/mcp';
+  const providers = connectionProviders(endpoint);
+  assert.deepEqual(providers.map(p => p.name), ['ChatGPT', 'Claude', 'Gemini', 'Otros clientes']);
+  for (const p of providers.slice(0,2)) {
+    assert.equal(p.surface,'Web y escritorio · OAuth');
+    assert.ok(p.steps.some(step => step.includes('cuenta de Awasa')));
+  }
+  const gemini = providers.find(p => p.id === 'gemini');
+  assert.match(gemini.note, /EE\. UU\./);
+  assert.match(gemini.note, /no está validada/);
+  assert.equal(gemini.steps, undefined);
+  const other = providers.find(p => p.id === 'other');
+  assert.ok(other.prompt.includes(endpoint));
+  for (const requirement of ['Streamable HTTP','DCR','PKCE S256','URI de retorno exacta','confirmación','secreto local','No la solicites en el chat','tools/list','sin recuperar datos de postulantes']) {
+    assert.ok(other.prompt.includes(requirement),requirement);
+  }
+  assert.ok(!other.prompt.includes('awasa.arroz.dev'));
+  assert.ok(!/sbg_(?:at|mcp)_[a-zA-Z0-9_-]{20,}/.test(other.prompt));
+  assert.ok(connectionProviders('https://otro.example.test/mcp').at(-1).prompt.includes('https://otro.example.test/mcp'));
 });
 
 test('HTTP registration and revocation: owner enables provider, admin cannot change global policy, personal keys unaffected', async () => {

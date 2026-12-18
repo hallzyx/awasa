@@ -9,9 +9,12 @@ export function ConnectionInstructions({ endpoint, provider }) {
   const guide = connectionProviders(endpoint).find(item => item.id === provider);
   if (!guide) return null;
   return <div className="connection-guide">
-    <ol>{guide.steps.map(step => <li key={step}>{step}</li>)}</ol>
-    {guide.example && <pre><code>{guide.example}</code></pre>}
-    {guide.alternative && <><p>{guide.alternative}</p><pre><code>{guide.alternateExample}</code></pre></>}
+    {guide.steps && <ol>{guide.steps.map(step => <li key={step}>{step}</li>)}</ol>}
+    {guide.note && <p>{guide.note}</p>}
+    {guide.prompt && <>
+      <div><CopyButton target="mcp-setup-prompt" label="Copiar prompt"/></div>
+      <pre><code id="mcp-setup-prompt">{guide.prompt}</code></pre>
+    </>}
     {guide.docs && <a className="text-link" href={guide.docs} target="_blank" rel="noreferrer">Documentación del cliente</a>}
   </div>;
 }
@@ -23,7 +26,7 @@ function OAuthCallbacks({ callbacks, csrf, canManageCallbacks }) {
     {canManageCallbacks && <form method="post" action="/dashboard/integrations/callbacks" className="stack">
       <Csrf value={csrf}/>
       <div className="field-grid">
-        <Field label="Nombre del cliente" name="callback-label"><Input name="label" id="callback-label" required minLength={2} maxLength={100} placeholder="Ej. Claude Code"/></Field>
+        <Field label="Nombre del cliente" name="callback-label"><Input name="label" id="callback-label" required minLength={2} maxLength={100} placeholder="Ej. Mi asistente"/></Field>
         <Field label="URI de retorno OAuth" name="callback-url"><Input name="redirect_uri" id="callback-url" required type="url" maxLength={512} placeholder="https://…/callback"/></Field>
       </div>
       <p className="muted">HTTPS o HTTP loopback con puerto explícito. Copia la URL exacta desde la configuración del cliente. Autoriza únicamente destinos de confianza.</p>
@@ -53,7 +56,7 @@ export function Integrations({ endpoint, keys, created, csrf, callbacks = [], ca
       <CopyButton target="mcp-secret" label="Copiar clave"/>
     </Card>}
     <div className="split">
-      <SectionCard title="Conectar un asistente" description="Elige tu asistente y sigue su guía. Todos utilizan el mismo endpoint y tu propia cuenta de Awasa.">
+      <SectionCard title="Conectar un asistente" description="Conecta ChatGPT o Claude con tu cuenta de Awasa. Para otros clientes compatibles, utiliza la guía genérica.">
         <div className="provider-list" aria-label="Asistentes MCP">
           {connectionProviders(endpoint).map(provider => <details className="provider-option" name="mcp-provider" key={provider.id}>
             <summary>
@@ -66,7 +69,7 @@ export function Integrations({ endpoint, keys, created, csrf, callbacks = [], ca
       </SectionCard>
       <SectionCard title="Generar clave personal" description="Una clave por cliente, válida 30 días. Guarda el valor como secreto y revócalo si dejas de usarlo.">
         <form method="post" className="stack" action="/dashboard/integrations/keys"><Csrf value={csrf}/>
-          <Field label="Nombre de la clave" name="key-label"><Input name="label" id="key-label" required minLength={2} maxLength={100} placeholder="Ej. Claude Code personal"/></Field>
+          <Field label="Nombre de la clave" name="key-label"><Input name="label" id="key-label" required minLength={2} maxLength={100} placeholder="Ej. Mi asistente personal"/></Field>
           <Button className="self-start"><Plus/> Generar clave</Button>
         </form>
       </SectionCard>
