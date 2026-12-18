@@ -1,6 +1,7 @@
 import { all, json } from '../db.js';
 import { fieldsOf, profileLabels } from './schema.js';
 import { applicationStates } from './service.js';
+import { workbook } from './xlsx.js';
 
 const batchSize = 250;
 
@@ -19,7 +20,7 @@ function csvCell(value) {
 
 const csvRow = values => values.map(csvCell).join(',') + '\r\n';
 
-export async function* responsesCsv(form, connection) {
+export async function* responseRows(form, connection) {
   const columns = fieldsOf(form).flatMap(field => {
     if (field.type === 'links') {
       return Object.entries(profileLabels).map(([key, label]) => ({
@@ -29,7 +30,7 @@ export async function* responsesCsv(form, connection) {
     }
     return [{ label: field.label, value: answers => answers[field.id] }];
   });
-  yield '\uFEFF' + csvRow(['Fecha de envío (UTC)', 'Estado', ...columns.map(column => column.label), 'Autorizó análisis con IA']);
+  yield ['Fecha de envío (UTC)', 'Estado', ...columns.map(column => column.label), 'Autorizó análisis con IA'];
 
   let last;
   while (true) {
@@ -39,14 +40,24 @@ export async function* responsesCsv(form, connection) {
       WHERE form_id = ? ${cursor} ORDER BY created_at, id LIMIT ${batchSize}`, params, connection);
     for (const row of rows) {
       const answers = json(row.answers);
-      yield csvRow([
+      yield [
         row.created_at,
         applicationStates[row.status],
         ...columns.map(column => textAnswer(column.value(answers))),
         textAnswer(Boolean(row.ai_consent)),
-      ]);
+      ];
     }
     if (rows.length < batchSize) return;
     last = rows.at(-1);
   }
+}
+
+
+export async function* responsesCsv(form, connection) {
+  yield '\uFEFF';
+  for await (const row of responseRows(form, connection)) yield csvRow(row);
+}
+
+export function responsesXlsx(form, connection) {
+  return workbook(responseRows(form, connection));
 }

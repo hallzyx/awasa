@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { config } from '../config.js';
 import { audit } from '../db.js';
 import { HttpError } from '../http.js';
-import { application, applications, getForm, listForms, metrics } from '../recruiting/service.js';
+import { aiApplicationsPage, application, applications, getForm, listForms, metrics } from '../recruiting/service.js';
 import { authentication, scope } from './credentials.js';
 
 export const mcp = Router();
@@ -53,7 +53,7 @@ function serverFor(userId) {
   }));
   register('form_metrics', 'Consultar métricas', 'Devuelve métricas agregadas por estado, fecha y pregunta de selección de toda la convocatoria.',
     { slug }, async args => metrics(await visibleForm(args.slug)));
-  register('search_applications', 'Buscar postulaciones', 'Busca postulaciones autorizadas para análisis con IA por términos presentes en las respuestas. Pagina para recorrer la convocatoria. ' + privacy,
+  register('search_applications', 'Buscar postulaciones', 'Busca postulaciones con consentimiento para IA por nombre, correo o respuestas. Devuelve identidad y enlace a la ficha. Usa next_page para continuar. ' + privacy,
     {
       slug, query: z.string().max(150).optional(), status: z.enum(['new', 'reviewing', 'approved', 'rejected']).optional(),
       page: z.number().int().min(1).max(10000).default(1),
@@ -63,7 +63,7 @@ function serverFor(userId) {
         review_url: config.origin + '/dashboard/forms/' + args.slug + '/applications/' + item.id,
       })) };
     });
-  register('read_applications', 'Leer respuestas', 'Consulta las respuestas de hasta seis postulaciones autorizadas para comparar contra tu propia rúbrica. Se omiten los campos explícitos de identificación y contacto. ' + privacy,
+  register('read_applications', 'Leer respuestas', 'Lee fichas individuales completas (nombre, correo, enlaces y todas las respuestas) de hasta seis postulaciones con consentimiento para IA. Usa los IDs obtenidos con search_applications. ' + privacy,
     { slug, ids: z.array(z.string().uuid()).min(1).max(6) }, async args => {
       const form = await visibleForm(args.slug);
       const entries = await Promise.all([...new Set(args.ids)].map(async id => {
@@ -73,8 +73,11 @@ function serverFor(userId) {
           throw error;
         }
       }));
-      return { applications: entries.filter(Boolean) };
+      return { applications: entries.filter(Boolean), missing_ids: [...new Set(args.ids)].filter(id => !entries.some(entry => entry?.id === id)) };
     });
+  register('list_applications', 'Listar fichas completas', 'Recupera todas las fichas con consentimiento para IA, en páginas. Para exportar CSV/XLSX en el asistente, repite con after_id igual a next_cursor hasta more=false. No incluye postulaciones sin consentimiento. ' + privacy,
+    { slug, after_id: z.string().uuid().optional(), size: z.number().int().min(1).max(6).default(6) },
+    async args => aiApplicationsPage(await visibleForm(args.slug), args));
   return server;
 }
 
@@ -88,3 +91,4 @@ mcp.all('/mcp', limit, (req, res, next) => {
   await server.connect(transport);
   await transport.handleRequest(req, res, req.body);
 });
+

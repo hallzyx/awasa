@@ -41,7 +41,7 @@ Una invitación es individual, vinculada a un correo, revocable y de un solo uso
 
 El editor permite preparar otras convocatorias con secciones, texto, opciones, enlaces y casillas. El primer formulario contiene las 20 preguntas del documento de convocatoria, incluidos los campos opcionales de LinkedIn, GitHub y portafolio. Las preguntas quedan fijas al publicarse para que las respuestas mantengan el contexto con el que se recogieron. Puedes cerrar y reabrir la recepción. El panel muestra métricas por estado, día y opciones de respuesta y permite buscar postulaciones por nombre o correo.
 
-El propietario y los administradores pueden pulsar **Exportar respuestas (CSV)** desde el detalle de una convocatoria cerrada. La descarga incluye todas las postulaciones y sus respuestas, con una columna por pregunta y columnas separadas para los enlaces. Incluye el estado, la fecha de envío en UTC y la autorización de análisis con IA.
+El propietario y los administradores pueden pulsar **Exportar respuestas (CSV)** o **Exportar respuestas (XLSX)** desde el detalle de una convocatoria publicada, abierta o cerrada. La descarga incluye todas las postulaciones y sus respuestas, con una columna por pregunta y columnas separadas para los enlaces. Incluye el estado, la fecha de envío en UTC y la autorización de análisis con IA. Para exportaciones Excel superiores a 32 MiB de XML, utiliza el CSV completo. Las exportaciones no cierran la convocatoria.
 
 ## MCP
 
@@ -72,12 +72,13 @@ El flujo de consentimiento, intercambio, rotación y revocación se puede probar
 | --- | --- |
 | `list_forms` | Convocatorias publicadas y sus estados. |
 | `form_metrics` | Totales, estados, últimos siete días y distribución por opción. |
-| `search_applications` | Búsqueda paginada en respuestas autorizadas, con un enlace autenticado a la ficha. |
-| `read_applications` | Respuestas de hasta seis fichas autorizadas por consulta, omitiendo nombre, correo y campos explícitos de enlaces. |
+| `search_applications` | Búsqueda por nombre, correo o respuestas autorizadas; incluye identificación y enlace autenticado a la ficha. |
+| `read_applications` | Hasta seis fichas completas (nombre, correo, enlaces y respuestas) con consentimiento para IA. |
+| `list_applications` | Fichas completas autorizadas, por cursor de hasta seis registros; repite con `after_id = next_cursor` hasta `more = false`. |
 
 Ejemplo para un asistente: «En `core-team-upc`, compara a los postulantes autorizados con esta rúbrica: iniciativa, coordinación y disponibilidad. Justifica cada calificación con sus respuestas y dame los enlaces de las fichas para revisar».
 
-Las postulaciones nuevas incluyen la autorización para el análisis con IA externa en la casilla obligatoria de tratamiento de datos. Los resultados agregados incluyen la convocatoria completa. El acceso a respuestas individuales requiere la autorización registrada en cada postulación. Las respuestas libres pueden contener información que el postulante haya escrito en el texto. Las herramientas MCP son de solo lectura y la decisión se registra en el portal.
+Las postulaciones nuevas incluyen la autorización para el análisis con IA externa en la casilla obligatoria de tratamiento de datos. Los resultados agregados incluyen la convocatoria completa. El acceso a respuestas individuales requiere la autorización registrada en cada postulación y una cuenta owner/admin activa, validada por el backend en cada petición. Las exportaciones desde el dashboard incluyen todas las postulaciones para gestión interna; las realizadas desde ChatGPT solo pueden incluir las que autorizaron IA. No compartas los archivos con terceros sin autorización. Para exportar con ChatGPT, llama a `list_applications` hasta agotar el cursor y solicita la generación del CSV/XLSX. Las respuestas libres pueden contener información que el postulante haya escrito en el texto. Las herramientas MCP son de solo lectura y la decisión se registra en el portal.
 
 ## Código y pruebas
 
@@ -93,6 +94,8 @@ Para ejecutar Playwright, levanta una instalación independiente con una base va
 ```sh
 npm ci
 npm run build
+node --test test/recruiting.test.js
 npx playwright install chromium
 npm run test:e2e
 ```
+

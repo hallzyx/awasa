@@ -122,6 +122,7 @@ test('propietario, invitaciones, jerarquía, referente y permisos revocables', a
     const coreCsrf = await core.locator('form[action="/logout"] input[name="_csrf"]').inputValue();
     const exportDenied = await core.request.post(callForm + '/export.csv', { form: { _csrf: coreCsrf } });
     expect(exportDenied.status()).toBe(403);
+    expect((await core.request.post(callForm + '/export.xlsx', { form: { _csrf: coreCsrf } })).status()).toBe(403);
     expect((await core.goto('/dashboard/integrations')).status()).toBe(403);
 
     await invite(admin, member, 'Colaboradora Asignada', 'member@example.test', 'Equipo Referente');
@@ -232,7 +233,7 @@ test('publicar, postular sin cuenta, buscar, revisar y consultar por MCP', async
     const token = await page.locator('#mcp-secret').textContent();
     client = await mcpClient(token);
     const listed = await client.listTools();
-    expect(listed.tools.map(tool => tool.name)).toEqual(expect.arrayContaining(['list_forms', 'form_metrics', 'search_applications', 'read_applications']));
+    expect(listed.tools.map(tool => tool.name)).toEqual(expect.arrayContaining(['list_forms', 'form_metrics', 'search_applications', 'read_applications', 'list_applications']));
     expect(listed.tools.every(tool => tool.annotations.readOnlyHint)).toBeTruthy();
 
     const metrics = (await client.callTool({ name: 'form_metrics', arguments: { slug: coreForm } })).structuredContent;
@@ -247,17 +248,30 @@ test('publicar, postular sin cuenta, buscar, revisar y consultar por MCP', async
     })).structuredContent;
     expect(detail.applications).toHaveLength(1);
     expect(JSON.stringify(detail)).toContain('taller de Python');
-    expect(JSON.stringify(detail)).not.toMatch(/ada@example\.test|github\.com|Postulante Ada/);
+    expect(detail.applications[0].applicant_name).toBe('Postulante Ada');
+    expect(detail.applications[0].email).toBe('ada@example.test');
+    expect(JSON.stringify(detail)).toContain('https://github.com/example');
+    const byName = (await client.callTool({ name: 'search_applications', arguments: { slug: coreForm, query: 'Ada' } })).structuredContent;
+    expect(byName.items.map(item => item.applicant_name)).toEqual(['Postulante Ada']);
+    const firstPage = (await client.callTool({ name: 'list_applications', arguments: { slug: coreForm, size: 1 } })).structuredContent;
+    expect(firstPage.applications.map(entry => entry.email)).toEqual(['ada@example.test']);
+    expect(firstPage.more).toBe(false);
+    expect(firstPage.next_cursor).toBeNull();
+    // Legacy submission without AI consent must stay excluded from MCP.
+    const allSearch = (await client.callTool({ name: 'search_applications', arguments: { slug: coreForm } })).structuredContent;
+    expect(allSearch.items).toHaveLength(1);
 
     await page.getByRole('button', { name: 'Revocar Prueba de integración' }).click();
     const denied = await page.request.get('/mcp', { headers: { Authorization: 'Bearer ' + token } });
     expect(denied.status()).toBe(401);
     await page.goto(callForm);
     const exportButton = page.getByRole('button', { name: 'Exportar respuestas (CSV)' });
-    await expect(exportButton).toHaveCount(0);
-    const csrf = await page.locator('form[action$="/status"] input[name="_csrf"]').inputValue();
-    expect((await page.request.post(callForm + '/export.csv', { form: { _csrf: csrf } })).status()).toBe(409);
-    await page.getByRole('button', { name: 'Cerrar convocatoria' }).click();
+    await expect(exportButton).toBeVisible();
+    const xlsxStarted = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Exportar respuestas (XLSX)' }).click();
+    const xlsx = await xlsxStarted;
+    expect(xlsx.suggestedFilename()).toBe('core-team-upc-respuestas.xlsx');
+    expect((await readFile(await xlsx.path())).subarray(0, 4).toString('hex')).toBe('504b0304');
     const downloadStarted = page.waitForEvent('download');
     await exportButton.click();
     const download = await downloadStarted;
@@ -268,6 +282,7 @@ test('publicar, postular sin cuenta, buscar, revisar y consultar por MCP', async
     expect(csv).toContain('"Nueva","Postulante Luz","luz@example.test"');
     expect(csv).toContain('"https://github.com/example"');
     expect(csv).toContain("\"'=1+1\r\nLínea con \"\"comillas\"\", tildes y coma.\"");
+    await page.getByRole('button', { name: 'Cerrar convocatoria' }).click();
     await publicPage.goto('/apply/' + coreForm);
     await expect(publicPage.getByText('La convocatoria está cerrada.')).toBeVisible();
   } finally {
@@ -412,3 +427,4 @@ test('UI SDK permite a un agente operar la búsqueda con su nombre accesible', a
   await searchButton(page).click();
   await expect(page.getByText('Sin coincidencias')).toBeVisible();
 });
+

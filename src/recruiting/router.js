@@ -9,7 +9,7 @@ import { HttpError, redirect, requireInput, string, uuid } from '../http.js';
 import { combinedConsentValue } from './consent.js';
 import { fieldsOf, readSchema, starter, validateAnswers } from './schema.js';
 import { application, applications, applicationStates, getForm, listForms, metrics } from './service.js';
-import { responsesCsv } from './export.js';
+import { responsesCsv, responsesXlsx } from './export.js';
 
 const path = form => '/dashboard/forms/' + form.slug;
 export const publicForms = Router();
@@ -151,15 +151,29 @@ recruiting.post('/forms/:slug/status', requirePermission('forms.manage'), async 
   redirect(res, path(form));
 });
 
-recruiting.post('/forms/:slug/export.csv', requireAdmin, async (req, res) => {
-  await transaction(async connection => {
-    const form = await getForm(req.params.slug, connection);
-    if (form.status !== 'closed') throw new HttpError(409, 'Cierra la convocatoria antes de exportar las respuestas.');
-    await audit(req.user.id, 'form.responses_exported', form.id, connection);
-    res.attachment(form.slug + '-respuestas.csv').type('text/csv; charset=utf-8');
-    await pipeline(responsesCsv(form, connection), res);
+for (const format of ['csv', 'xlsx']) {
+  recruiting.post('/forms/:slug/export.' + format, requireAdmin, async (req, res) => {
+    await transaction(async connection => {
+      await lockAdmin(req.user, connection);
+      const form = await getForm(req.params.slug, connection);
+      if (form.status === 'draft') throw new HttpError(409, 'Publica la convocatoria antes de exportar.');
+      // All rows are read within the same InnoDB transaction snapshot.
+      await audit(req.user.id, 'form.responses_exported', form.id, connection);
+      if (format === 'xlsx') {
+        let data;
+        try { data = await responsesXlsx(form, connection); }
+        catch (error) {
+          if (error instanceof RangeError) throw new HttpError(413, 'La exportación Excel es demasiado grande. Descarga el CSV completo.');
+          throw error;
+        }
+        res.attachment(form.slug + '-respuestas.xlsx').type('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet').send(data);
+      } else {
+        res.attachment(form.slug + '-respuestas.csv').type('text/csv; charset=utf-8');
+        await pipeline(responsesCsv(form, connection), res);
+      }
+    });
   });
-});
+}
 
 recruiting.get('/forms/:slug/applications/:id', requirePermission('applications.read'), async (req, res) => {
   const form = await getForm(req.params.slug);
@@ -182,3 +196,4 @@ recruiting.post('/forms/:slug/applications/:id/review', requireAdmin, async (req
   });
   redirect(res, path(form) + '/applications/' + req.params.id + '?saved=1');
 });
+

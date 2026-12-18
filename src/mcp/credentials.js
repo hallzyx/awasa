@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { randomUUID } from 'node:crypto';
 import { all, audit, one, transaction } from '../db.js';
 import { config } from '../config.js';
-import { lockAdmin, requireAdmin } from '../auth/access.js';
+import { lockAdmin, privileged, requireAdmin } from '../auth/access.js';
 import { digest, secret } from '../auth/crypto.js';
 import { redirect, requireInput, string } from '../http.js';
 
@@ -12,10 +12,9 @@ export const resourceMetadata = config.origin + '/.well-known/oauth-protected-re
 
 export async function authentication(req, res, next) {
   const token = /^Bearer (sbg_(?:mcp|at)_[A-Za-z0-9_-]{43})$/i.exec(req.get('Authorization') || '')?.[1];
-  const key = token && await one(`SELECT m.id, m.user_id FROM mcp_keys m JOIN users u ON m.user_id = u.id
-     WHERE m.token_hash = ? AND m.revoked_at IS NULL AND m.expires_at > UTC_TIMESTAMP()
-     AND u.status='active' AND u.base_role IN ('owner','admin')`, [digest(token)]);
-  if (!key) {
+  const key = token && await one(`SELECT m.id, m.user_id, u.base_role, u.status FROM mcp_keys m JOIN users u ON m.user_id = u.id
+     WHERE m.token_hash = ? AND m.revoked_at IS NULL AND m.expires_at > UTC_TIMESTAMP()`, [digest(token)]);
+  if (!key || !privileged(key)) {
     return res.set('WWW-Authenticate', `Bearer resource_metadata="${resourceMetadata}", scope="${scope}"`)
       .status(401).json({ error: 'invalid_token' });
   }
@@ -53,3 +52,4 @@ mcpCredentials.post('/integrations/keys/:id/revoke', requireAdmin, async (req, r
   });
   redirect(res, '/dashboard/integrations');
 });
+

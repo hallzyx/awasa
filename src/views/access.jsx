@@ -36,7 +36,7 @@ export function Invitation({ code, email, csrf }) {
 }
 
 export function OAuthConsent({ client, params, csrf, user }) {
-  return <AccessCard Icon={ShieldCheck} title="Autorizar conexión MCP" description={client.name + ' solicita acceso de solo lectura a convocatorias y respuestas autorizadas para análisis con IA.'}>
+  return <AccessCard Icon={ShieldCheck} title="Autorizar conexión MCP" description={client.name + ' solicita acceso de solo lectura a convocatorias y respuestas autorizadas para análisis con IA, incluidos nombres, contactos y enlaces.'}>
     <div className="identity-line"><span>Cuenta</span><strong>{user.email}</strong></div>
     <form method="post" action="/oauth/authorize" className="button-row">
       <Csrf value={csrf}/>
@@ -54,3 +54,4 @@ export function ErrorPage({ title, status, message, user, path }) {
     <ActionLink href={href}>{user ? 'Ir al inicio del panel' : 'Ir al inicio de sesión'}</ActionLink>
   </AccessCard>;
 }
+
