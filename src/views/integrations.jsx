@@ -1,9 +1,9 @@
-import { KeyRound, Plus } from 'lucide-react';
+import { ChevronDown, KeyRound, Plus } from 'lucide-react';
 import { Button } from './ui/button';
 import { Card } from './ui/card';
 import { Input } from './ui/input';
 import { connectionProviders } from '../mcp/providers.js';
-import { CopyButton, Csrf, date, Empty, Field, Heading, Island, SectionCard, Status } from './shared';
+import { CopyButton, Csrf, date, Empty, Field, Heading, SectionCard, Status } from './shared';
 
 export function ConnectionInstructions({ endpoint, provider }) {
   const guide = connectionProviders(endpoint).find(item => item.id === provider);
@@ -46,17 +46,23 @@ export function Integrations({ endpoint, keys, created, csrf, callbacks = [], ca
   return <>
     <Heading title="Integraciones MCP" description="Conecta tu agente preferido con tu propia cuenta de Awasa."/>
     <Card className="public-link-card"><div className="link-icon"><KeyRound size={20}/></div>
-      <div><strong>Endpoint del servidor</strong><code id="mcp-endpoint">{endpoint}</code></div><CopyButton target="mcp-endpoint" label="Copiar URL"/>
+      <div><strong>Endpoint MCP para todos los asistentes</strong><code id="mcp-endpoint">{endpoint}</code></div><CopyButton target="mcp-endpoint" label="Copiar URL"/>
     </Card>
     {created && <Card className="public-link-card secret-card" data-agent-hidden>
       <div className="link-icon"><KeyRound size={20}/></div><div><strong>Nueva clave personal</strong><code id="mcp-secret">{created}</code><small>Guárdala ahora. El valor completo se muestra una sola vez.</small></div>
       <CopyButton target="mcp-secret" label="Copiar clave"/>
     </Card>}
     <div className="split">
-      <SectionCard title="Conectar un asistente" description="Un endpoint para clientes compatibles con MCP remoto. Acceso de solo lectura.">
-        <Island name="connection" props={{ endpoint }}>
-          <div className="stack">{connectionProviders(endpoint).map(provider => <div key={provider.id}><h3>{provider.name}</h3><ConnectionInstructions endpoint={endpoint} provider={provider.id}/></div>)}</div>
-        </Island>
+      <SectionCard title="Conectar un asistente" description="Elige tu asistente y sigue su guía. Todos utilizan el mismo endpoint y tu propia cuenta de Awasa.">
+        <div className="provider-list" aria-label="Asistentes MCP">
+          {connectionProviders(endpoint).map(provider => <details className="provider-option" name="mcp-provider" key={provider.id}>
+            <summary>
+              <span><strong>{provider.name}</strong><small>{provider.surface}</small></span>
+              <ChevronDown size={17} aria-hidden="true"/>
+            </summary>
+            <ConnectionInstructions endpoint={endpoint} provider={provider.id}/>
+          </details>)}
+        </div>
       </SectionCard>
       <SectionCard title="Generar clave personal" description="Una clave por cliente, válida 30 días. Guarda el valor como secreto y revócalo si dejas de usarlo.">
         <form method="post" className="stack" action="/dashboard/integrations/keys"><Csrf value={csrf}/>

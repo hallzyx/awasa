@@ -220,12 +220,11 @@ test('publicar, postular sin cuenta, buscar, revisar y consultar por MCP', async
     await expect(page.getByText('La revisión se guardó.')).toBeVisible();
 
     await page.goto('/dashboard/integrations');
-    const tabs = page.getByRole('tablist', { name: 'Asistentes MCP' });
-    await tabs.getByRole('tab', { name: 'Claude Code' }).focus();
-    await page.keyboard.press('ArrowRight');
-    await expect(tabs.getByRole('tab', { name: 'ChatGPT' })).toBeFocused();
+    const guides = page.locator('.provider-list');
+    const chatgpt = guides.locator('summary').filter({ hasText: 'ChatGPT' });
+    await expect(chatgpt).toBeVisible();
+    await chatgpt.focus();
     await page.keyboard.press('Enter');
-    await expect(tabs.getByRole('tab', { name: 'ChatGPT' })).toHaveAttribute('aria-selected', 'true');
     await expect(page.getByText('En las apps de ChatGPT', { exact: false })).toBeVisible();
 
     await page.getByLabel('Nombre de la clave').fill('Prueba de integración');
@@ -407,11 +406,14 @@ test('un nuevo proveedor OAuth se autoriza desde el panel y cada admin conecta s
   try {
     await signIn(page);
     await page.goto('/dashboard/integrations');
-    const tabs = page.getByRole('tablist', { name: 'Asistentes MCP' });
-    await expect(tabs.getByRole('tab', { name: 'Claude', exact: true })).toBeVisible();
-    await expect(tabs.getByRole('tab', { name: 'Cursor', exact: true })).toBeVisible();
-    await tabs.getByRole('tab', { name: 'Otros clientes' }).click();
-    await expect(page.getByText('Streamable HTTP', { exact: false }).first()).toBeVisible();
+    const guides = page.locator('.provider-list');
+    for (const provider of ['Claude Code', 'ChatGPT', 'Claude', 'Google Antigravity', 'Cursor', 'Otros clientes']) {
+      await expect(guides.getByText(provider, { exact: true })).toBeVisible();
+    }
+    await guides.locator('summary').filter({ hasText: 'Google Antigravity' }).click();
+    await expect(guides.getByText('serverUrl', { exact: false }).first()).toBeVisible();
+    await guides.locator('summary').filter({ hasText: 'Otros clientes' }).click();
+    await expect(guides.getByText('Streamable HTTP', { exact: false }).last()).toBeVisible();
     expect((await request.post('/oauth/register', { data: registrationData })).status()).toBe(400);
     await page.getByLabel('Nombre del cliente').fill('Agente futuro');
     await page.getByLabel('URI de retorno OAuth').fill(managed);
@@ -469,7 +471,7 @@ test('UI SDK permite a un agente operar la búsqueda con su nombre accesible', a
     write: false, bundle: true, format: 'esm', jsx: 'automatic',
     define: { 'process.env.NODE_ENV': '"production"' },
   });
-  await page.route('**/assets/client.js', route => route.fulfill({
+  await page.route('**/assets/client.js*', route => route.fulfill({
     contentType: 'text/javascript', body: bundle.outputFiles[0].text,
   }));
   await signIn(page);

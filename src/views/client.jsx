@@ -1,10 +1,7 @@
 import { createRoot } from 'react-dom/client';
 import { Field as BehaviorField, FieldLabel } from '@ui-sdk/react/field';
 import { Input as BehaviorInput, InputClear, InputGroup } from '@ui-sdk/react/input';
-import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/react/tabs';
 import { Search, X } from 'lucide-react';
-import { ConnectionInstructions } from './integrations';
-import { connectionProviders } from '../mcp/providers.js';
 import { Editor } from './editor';
 
 function SearchField({ query, label }) {
@@ -18,19 +15,10 @@ function SearchField({ query, label }) {
   </BehaviorField>;
 }
 
-function ConnectionTabs({ endpoint }) {
-  const providers = connectionProviders(endpoint);
-  return <Tabs defaultValue="claude" className="connection-tabs">
-    <TabsList aria-label="Asistentes MCP" className="tab-list">
-      {providers.map(provider => <TabsTab key={provider.id} value={provider.id}>{provider.name}</TabsTab>)}
-    </TabsList>
-    {providers.map(provider => <TabsPanel key={provider.id} value={provider.id}><ConnectionInstructions endpoint={endpoint} provider={provider.id}/></TabsPanel>)}
-  </Tabs>;
-}
-
-const islands = { editor: Editor, connection: ConnectionTabs, search: SearchField };
+const islands = { editor: Editor, search: SearchField };
 for (const node of document.querySelectorAll('[data-island]')) {
   const Component = islands[node.dataset.island];
+  if (!Component) continue;
   const props = JSON.parse(node.dataset.props);
   createRoot(node).render(<Component {...props}/>);
 }

@@ -36,8 +36,11 @@ test('existing environment allowlist and database destinations have exact matchi
 
 test('provider guides are data-driven and never generate real keys', () => {
   const providers = connectionProviders('https://awasa.example.test/mcp');
-  assert.deepEqual(providers.map(p => p.name), ['Claude Code', 'ChatGPT', 'Claude', 'Cursor', 'Otros clientes']);
+  assert.deepEqual(providers.map(p => p.name), ['Claude Code', 'ChatGPT', 'Claude', 'Google Antigravity', 'Cursor', 'Otros clientes']);
   assert.match(providers[0].example, /--callback-port 8765/);
+  const antigravity = providers.find(p => p.id === 'antigravity');
+  assert.equal(JSON.parse(antigravity.example).mcpServers.awasa.serverUrl, 'https://awasa.example.test/mcp');
+  assert.ok(antigravity.steps.some(step => step.includes('https://antigravity.google/oauth-callback') && step.includes('https://antigravity.google.com/oauth/callback')));
   const cursor = providers.find(p => p.id === 'cursor');
   assert.equal(JSON.parse(cursor.example).mcpServers.awasa.url, 'https://awasa.example.test/mcp');
   assert.equal(JSON.parse(cursor.alternateExample).mcpServers.awasa.headers.Authorization, 'Bearer ${env:SBG_MCP_TOKEN}');

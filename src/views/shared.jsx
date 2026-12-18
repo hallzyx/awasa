@@ -61,14 +61,15 @@ function area(path) {
 }
 
 export function Layout({ view, model, children }) {
+  const version = typeof __AWASA_ASSET_VERSION__ === 'string' ? '?v=' + __AWASA_ASSET_VERSION__ : '';
   const internal = Boolean(model.user && model.path?.startsWith('/dashboard'));
   return <html lang="es">
     <head>
       <meta charSet="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/>
       <meta name="robots" content="noindex, nofollow"/>
       <title>{model.title + " · AWS SBG UPC"}</title>
-      <link rel="stylesheet" href="/assets/app.css"/>
-      <script type="module" src="/assets/client.js"/>
+      <link rel="stylesheet" href={'/assets/app.css' + version}/>
+      <script type="module" src={'/assets/client.js' + version}/>
     </head>
     <body className={internal ? 'internal' : 'external'}>
       {internal ? <div className="app-layout">
@@ -160,3 +161,4 @@ export function Outbound({ href, children }) {
 export function Island({ name, props = {}, children }) {
   return <div data-island={name} data-props={JSON.stringify(props)}>{children}</div>;
 }
+
