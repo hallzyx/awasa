@@ -35,9 +35,11 @@ export function Invitation({ code, email, csrf }) {
   </AccessCard>;
 }
 
-export function OAuthConsent({ client, params, csrf, user }) {
-  return <AccessCard Icon={ShieldCheck} title="Autorizar conexión MCP" description={client.name + ' solicita acceso de solo lectura a convocatorias y respuestas autorizadas para análisis con IA.'}>
+export function OAuthConsent({ client, params, csrf, user, callbackHost, localCallback }) {
+  return <AccessCard Icon={ShieldCheck} title="Autorizar conexión MCP" description={client.name + ' solicita acceso de solo lectura a convocatorias y respuestas autorizadas para análisis con IA, incluidos nombres, contactos y enlaces.'}>
     <div className="identity-line"><span>Cuenta</span><strong>{user.email}</strong></div>
+    <div className="identity-line"><span>Destino de retorno</span><strong>{callbackHost}</strong></div>
+    <p className="muted">El nombre del cliente lo declara la aplicación. Verifica el destino antes de autorizar.{localCallback && ' La conexión vuelve a un proceso de tu equipo; continúa solo si tú iniciaste la conexión.'}</p>
     <form method="post" action="/oauth/authorize" className="button-row">
       <Csrf value={csrf}/>
       {Object.entries(params).map(([key, value]) => <input key={key} type="hidden" name={key} value={value}/>)}
@@ -54,3 +56,4 @@ export function ErrorPage({ title, status, message, user, path }) {
     <ActionLink href={href}>{user ? 'Ir al inicio del panel' : 'Ir al inicio de sesión'}</ActionLink>
   </AccessCard>;
 }
+

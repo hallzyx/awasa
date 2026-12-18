@@ -122,6 +122,7 @@ test('propietario, invitaciones, jerarquía, referente y permisos revocables', a
     const coreCsrf = await core.locator('form[action="/logout"] input[name="_csrf"]').inputValue();
     const exportDenied = await core.request.post(callForm + '/export.csv', { form: { _csrf: coreCsrf } });
     expect(exportDenied.status()).toBe(403);
+    expect((await core.request.post(callForm + '/export.xlsx', { form: { _csrf: coreCsrf } })).status()).toBe(403);
     expect((await core.goto('/dashboard/integrations')).status()).toBe(403);
 
     await invite(admin, member, 'Colaboradora Asignada', 'member@example.test', 'Equipo Referente');
@@ -232,7 +233,7 @@ test('publicar, postular sin cuenta, buscar, revisar y consultar por MCP', async
     const token = await page.locator('#mcp-secret').textContent();
     client = await mcpClient(token);
     const listed = await client.listTools();
-    expect(listed.tools.map(tool => tool.name)).toEqual(expect.arrayContaining(['list_forms', 'form_metrics', 'search_applications', 'read_applications']));
+    expect(listed.tools.map(tool => tool.name)).toEqual(expect.arrayContaining(['list_forms', 'form_metrics', 'search_applications', 'read_applications', 'list_applications']));
     expect(listed.tools.every(tool => tool.annotations.readOnlyHint)).toBeTruthy();
 
     const metrics = (await client.callTool({ name: 'form_metrics', arguments: { slug: coreForm } })).structuredContent;
@@ -247,17 +248,30 @@ test('publicar, postular sin cuenta, buscar, revisar y consultar por MCP', async
     })).structuredContent;
     expect(detail.applications).toHaveLength(1);
     expect(JSON.stringify(detail)).toContain('taller de Python');
-    expect(JSON.stringify(detail)).not.toMatch(/ada@example\.test|github\.com|Postulante Ada/);
+    expect(detail.applications[0].applicant_name).toBe('Postulante Ada');
+    expect(detail.applications[0].email).toBe('ada@example.test');
+    expect(JSON.stringify(detail)).toContain('https://github.com/example');
+    const byName = (await client.callTool({ name: 'search_applications', arguments: { slug: coreForm, query: 'Ada' } })).structuredContent;
+    expect(byName.items.map(item => item.applicant_name)).toEqual(['Postulante Ada']);
+    const firstPage = (await client.callTool({ name: 'list_applications', arguments: { slug: coreForm, size: 1 } })).structuredContent;
+    expect(firstPage.applications.map(entry => entry.email)).toEqual(['ada@example.test']);
+    expect(firstPage.more).toBe(false);
+    expect(firstPage.next_cursor).toBeNull();
+    // Legacy submission without AI consent must stay excluded from MCP.
+    const allSearch = (await client.callTool({ name: 'search_applications', arguments: { slug: coreForm } })).structuredContent;
+    expect(allSearch.items).toHaveLength(1);
 
     await page.getByRole('button', { name: 'Revocar Prueba de integración' }).click();
     const denied = await page.request.get('/mcp', { headers: { Authorization: 'Bearer ' + token } });
     expect(denied.status()).toBe(401);
     await page.goto(callForm);
     const exportButton = page.getByRole('button', { name: 'Exportar respuestas (CSV)' });
-    await expect(exportButton).toHaveCount(0);
-    const csrf = await page.locator('form[action$="/status"] input[name="_csrf"]').inputValue();
-    expect((await page.request.post(callForm + '/export.csv', { form: { _csrf: csrf } })).status()).toBe(409);
-    await page.getByRole('button', { name: 'Cerrar convocatoria' }).click();
+    await expect(exportButton).toBeVisible();
+    const xlsxStarted = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Exportar respuestas (XLSX)' }).click();
+    const xlsx = await xlsxStarted;
+    expect(xlsx.suggestedFilename()).toBe('core-team-upc-respuestas.xlsx');
+    expect((await readFile(await xlsx.path())).subarray(0, 4).toString('hex')).toBe('504b0304');
     const downloadStarted = page.waitForEvent('download');
     await exportButton.click();
     const download = await downloadStarted;
@@ -268,6 +282,7 @@ test('publicar, postular sin cuenta, buscar, revisar y consultar por MCP', async
     expect(csv).toContain('"Nueva","Postulante Luz","luz@example.test"');
     expect(csv).toContain('"https://github.com/example"');
     expect(csv).toContain("\"'=1+1\r\nLínea con \"\"comillas\"\", tildes y coma.\"");
+    await page.getByRole('button', { name: 'Cerrar convocatoria' }).click();
     await publicPage.goto('/apply/' + coreForm);
     await expect(publicPage.getByText('La convocatoria está cerrada.')).toBeVisible();
   } finally {
@@ -384,6 +399,64 @@ test('OAuth con consentimiento, PKCE, rotación y revocación', async ({ page, r
   expect((await request.post('/oauth/token', { form: { ...refreshRequest, refresh_token: fresh.refresh_token } })).status()).toBe(400);
 });
 
+test('un nuevo proveedor OAuth se autoriza desde el panel y cada admin conecta su cuenta', async ({ page, browser, request }) => {
+  const managed = 'http://localhost:17653/callback';
+  const admin = await browser.newPage({ baseURL: origin });
+  let client;
+  const registrationData = { redirect_uris: [managed], token_endpoint_auth_method: 'none', client_name: 'Agente futuro de prueba' };
+  try {
+    await signIn(page);
+    await page.goto('/dashboard/integrations');
+    const tabs = page.getByRole('tablist', { name: 'Asistentes MCP' });
+    await expect(tabs.getByRole('tab', { name: 'Claude', exact: true })).toBeVisible();
+    await expect(tabs.getByRole('tab', { name: 'Cursor', exact: true })).toBeVisible();
+    await tabs.getByRole('tab', { name: 'Otros clientes' }).click();
+    await expect(page.getByText('Streamable HTTP', { exact: false }).first()).toBeVisible();
+    expect((await request.post('/oauth/register', { data: registrationData })).status()).toBe(400);
+    await page.getByLabel('Nombre del cliente').fill('Agente futuro');
+    await page.getByLabel('URI de retorno OAuth').fill(managed);
+    await page.getByRole('button', { name: 'Autorizar destino' }).click();
+    await expect(page.getByText(managed, { exact: true })).toBeVisible();
+
+    await signIn(admin, 'admin@example.test', accountPassword);
+    await admin.goto('/dashboard/integrations');
+    await expect(admin.getByText(managed, { exact: true })).toBeVisible();
+    await expect(admin.getByRole('button', { name: 'Autorizar destino' })).toHaveCount(0);
+    const adminCsrf = await admin.locator('form[action="/logout"] input[name="_csrf"]').inputValue();
+    expect((await admin.request.post('/dashboard/integrations/callbacks', { form: { _csrf: adminCsrf, label: 'No permitido', redirect_uri: 'https://example.test/another' } })).status()).toBe(403);
+
+    const registered = await request.post('/oauth/register', { data: registrationData });
+    expect(registered.status()).toBe(201);
+    const { client_id } = await registered.json();
+    const verifier = randomBytes(40).toString('base64url');
+    const params = { client_id, redirect_uri: managed, response_type: 'code', resource: origin + '/mcp',
+      scope: 'recruitment:read', code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256', state: 'new-provider' };
+    await admin.goto('/oauth/authorize?' + new URLSearchParams(params));
+    await expect(admin.getByText('localhost:17653', { exact: true })).toBeVisible();
+    await expect(admin.getByText('admin@example.test', { exact: true })).toBeVisible();
+    const csrf = await admin.locator('form[action="/oauth/authorize"] input[name="_csrf"]').inputValue();
+    const authorized = await admin.request.post('/oauth/authorize', { maxRedirects: 0, form: { ...params, _csrf: csrf, decision: 'allow' } });
+    expect(authorized.status()).toBe(303);
+    const code = new URL(authorized.headers().location).searchParams.get('code');
+    expect(code).toBeTruthy();
+    const exchanged = await request.post('/oauth/token', { form: { grant_type: 'authorization_code', client_id, redirect_uri: managed, code, code_verifier: verifier, resource: origin + '/mcp' } });
+    expect(exchanged.status()).toBe(200);
+    const token = await exchanged.json();
+    client = await mcpClient(token.access_token);
+    expect((await client.listTools()).tools.some(tool => tool.name === 'list_forms')).toBeTruthy();
+    await page.reload();
+    page.once('dialog', dialog => dialog.accept());
+    await page.getByRole('button', { name: 'Retirar Agente futuro' }).click();
+    await expect(page.getByText(managed, { exact: true })).toHaveCount(0);
+    expect((await request.get('/mcp', { headers: { Authorization: 'Bearer ' + token.access_token } })).status()).toBe(401);
+    expect((await request.post('/oauth/token', { form: { grant_type: 'refresh_token', client_id, refresh_token: token.refresh_token } })).status()).toBe(400);
+    expect((await request.post('/oauth/register', { data: registrationData })).status()).toBe(400);
+  } finally {
+    await client?.close();
+    await admin.close();
+  }
+});
+
 test('UI SDK permite a un agente operar la búsqueda con su nombre accesible', async ({ page }) => {
   const { build } = await import('esbuild');
   const bundle = await build({
@@ -412,3 +485,4 @@ test('UI SDK permite a un agente operar la búsqueda con su nombre accesible', a
   await searchButton(page).click();
   await expect(page.getByText('Sin coincidencias')).toBeVisible();
 });
+

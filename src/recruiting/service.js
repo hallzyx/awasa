@@ -48,7 +48,7 @@ export async function metrics(form) {
 export async function applications(form, { query = '', status = '', page = 1, size = 25, forAI = false } = {}) {
   const where = ['form_id = ?'];
   const params = [form.id];
-  const selection = forAI ? 'id, status, created_at' : 'id, applicant_name, email, status, created_at';
+  const selection = 'id, applicant_name, email, status, created_at';
   if (forAI) where.push('ai_consent = TRUE');
   if (status && Object.hasOwn(applicationStates, status)) {
     where.push('status = ?');
@@ -56,18 +56,14 @@ export async function applications(form, { query = '', status = '', page = 1, si
   }
   if (query) {
     const needle = '%' + query.replace(/[!%_]/g, char => '!' + char) + '%';
-    if (forAI) {
-      const excluded = fieldsOf(form).filter(item => ['email', 'links', 'url'].includes(item.type) || item.id === 'name');
-      where.push(`JSON_REMOVE(answers, ${excluded.map(() => '?').join(', ')}) LIKE ? ESCAPE '!'`);
-      params.push(...excluded.map(item => '$.' + item.id), needle);
-    } else {
-      where.push("(applicant_name LIKE ? ESCAPE '!' OR email LIKE ? ESCAPE '!')");
-      params.push(needle, needle);
-    }
+    where.push(forAI
+      ? "(applicant_name LIKE ? ESCAPE '!' OR email LIKE ? ESCAPE '!' OR CAST(answers AS CHAR) LIKE ? ESCAPE '!')"
+      : "(applicant_name LIKE ? ESCAPE '!' OR email LIKE ? ESCAPE '!')");
+    params.push(needle, needle, ...(forAI ? [needle] : []));
   }
   const rows = await all(`SELECT ${selection} FROM applications WHERE ${where.join(' AND ')}
     ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`, [...params, size + 1, (page - 1) * size]);
-  return { items: rows.slice(0, size), more: rows.length > size, page };
+  return { items: rows.slice(0, size), more: rows.length > size, page, next_page: rows.length > size ? page + 1 : null };
 }
 
 export async function application(form, id, forAI = false) {
@@ -75,10 +71,33 @@ export async function application(form, id, forAI = false) {
   if (!row) throw new HttpError(404, 'No se encontró esta postulación.');
   const answers = json(row.answers);
   if (!forAI) return { ...row, answers };
+  return aiApplication(form, row);
+}
+
+// Only select rows with AI consent before calling this serializer.
+function aiApplication(form, row) {
+  const answers = json(row.answers);
   return {
-    id: row.id,
-    status: row.status,
-    answers: fieldsOf(form).filter(item => !['email', 'links', 'url', 'check'].includes(item.type) && item.id !== 'name')
-      .map(item => ({ question: item.label, answer: answers[item.id] })),
+    id: row.id, applicant_name: row.applicant_name, email: row.email,
+    status: row.status, created_at: row.created_at, reviewed_at: row.reviewed_at,
+    ai_consent: true,
+    answers: fieldsOf(form).map(item => ({
+      id: item.id, question: item.label, answer: answers[item.id] ?? null,
+    })),
   };
+}
+
+// Keyset pagination avoids shifting pages when new submissions arrive.
+export async function aiApplicationsPage(form, { after_id, size = 6 } = {}, connection) {
+  const cursor = after_id && await one(
+    'SELECT id, created_at FROM applications WHERE form_id = ? AND id = ? AND ai_consent = TRUE',
+    [form.id, after_id], connection);
+  if (after_id && !cursor) throw new HttpError(404, 'No se encontró el cursor de esta convocatoria.');
+  const rows = await all(`SELECT id, applicant_name, email, status, created_at, reviewed_at, answers FROM applications
+    WHERE form_id = ? AND ai_consent = TRUE ${cursor ? 'AND (created_at > ? OR (created_at = ? AND id > ?))' : ''}
+    ORDER BY created_at, id LIMIT ?`,
+    [form.id, ...(cursor ? [cursor.created_at, cursor.created_at, cursor.id] : []), size + 1], connection);
+  const items = rows.slice(0, size).map(row => aiApplication(form, row));
+  const more = rows.length > size;
+  return { applications: items, more, next_cursor: more ? items.at(-1).id : null };
 }

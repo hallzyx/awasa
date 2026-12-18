@@ -7,12 +7,13 @@ import { lockAdmin, privileged } from '../auth/access.js';
 import { digest, pkceDigest, secret } from '../auth/crypto.js';
 import { HttpError, redirect, string, uuid } from '../http.js';
 import { scope } from './credentials.js';
+import { allowedCallback } from './callbacks.js';
+import { isLoopbackRedirect } from './redirect-policy.js';
 
 export const oauthApi = Router();
 export const oauthWeb = Router();
 const grantTypes = ['authorization_code', 'refresh_token'];
 const tokenSeconds = 8 * 60 * 60;
-const exactCallback = value => config.callbacks.includes(value);
 const oauthLimit = rateLimit({ windowMs: 60 * 1000, limit: 40, standardHeaders: 'draft-8', legacyHeaders: false });
 const codeIsValid = value => typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value);
 const resourceMatches = value => value === undefined || value === config.resource;
@@ -41,7 +42,7 @@ function bad(res, error, error_description) {
 oauthApi.post('/oauth/register', oauthLimit, express.json({ limit: '12kb' }), async (req, res) => {
   const body = req.body || {};
   const callback = body.redirect_uris?.[0];
-  if (!Array.isArray(body.redirect_uris) || body.redirect_uris.length !== 1 || !exactCallback(callback)) {
+  if (!Array.isArray(body.redirect_uris) || body.redirect_uris.length !== 1 || !await allowedCallback(callback)) {
     return bad(res, 'invalid_redirect_uri', 'Configura en el portal la URI de retorno exacta de tu cliente.');
   }
   if ((body.token_endpoint_auth_method !== undefined && body.token_endpoint_auth_method !== 'none') ||
@@ -71,7 +72,7 @@ function oauthRedirect(res, params, values) {
 
 async function authorization(req, res, params, post = false) {
   const client = uuid(params.client_id) && await one('SELECT * FROM oauth_clients WHERE id = ?', [params.client_id]);
-  if (!client || params.redirect_uri !== client.redirect_uri || !exactCallback(client.redirect_uri)) {
+  if (!client || params.redirect_uri !== client.redirect_uri || !await allowedCallback(client.redirect_uri)) {
     throw new HttpError(400, 'La aplicación solicitante o su URL de retorno no están autorizadas.');
   }
   if (typeof params.state !== 'string' || !params.state || params.state.length > 512) throw new HttpError(400, 'La solicitud OAuth requiere un estado válido.');
@@ -87,11 +88,12 @@ async function authorization(req, res, params, post = false) {
   if (!post) {
     const csp = res.get('Content-Security-Policy');
     res.set('Content-Security-Policy', csp.replace("form-action 'self'", "form-action 'self' " + new URL(client.redirect_uri).origin));
-    return res.render('oauth-consent', { title: 'Autorizar conexión', params, client });
+    return res.render('oauth-consent', { title: 'Autorizar conexión', params, client, callbackHost: new URL(client.redirect_uri).host, localCallback: isLoopbackRedirect(client.redirect_uri) });
   }
   const code = secret();
   await transaction(async connection => {
     await lockAdmin(req.user, connection);
+    if (!await allowedCallback(client.redirect_uri, connection, true)) throw new HttpError(400, 'La URL de retorno ya no está autorizada.');
     await all('INSERT INTO oauth_codes (token_hash, user_id, client_id, redirect_uri, challenge, expires_at) VALUES (?, ?, ?, ?, ?, DATE_ADD(UTC_TIMESTAMP(), INTERVAL 5 MINUTE))',
       [digest(code), req.user.id, client.id, client.redirect_uri, params.code_challenge], connection);
   });
@@ -109,7 +111,7 @@ oauthApi.post('/oauth/token', oauthLimit, express.urlencoded({ extended: false, 
   if (!uuid(body.client_id)) return bad(res, 'invalid_client');
   if (!resourceMatches(body.resource)) return bad(res, 'invalid_target');
   const client = await one('SELECT * FROM oauth_clients WHERE id = ?', [body.client_id]);
-  if (!client || !exactCallback(client.redirect_uri)) return bad(res, 'invalid_client');
+  if (!client || !await allowedCallback(client.redirect_uri)) return bad(res, 'invalid_client');
 
   const accessToken = 'sbg_at_' + secret();
   const refreshToken = 'sbg_rt_' + secret();
@@ -125,7 +127,7 @@ async function exchangeCode(body, client, access, refresh, connection) {
       !/^[A-Za-z0-9_.~-]{43,128}$/.test(body.code_verifier) || body.redirect_uri !== client.redirect_uri) return false;
   const tokenHash = digest(body.code);
   const candidate = await one('SELECT user_id FROM oauth_codes WHERE token_hash = ? AND client_id = ?', [tokenHash, client.id], connection);
-  if (!candidate || !await activeAdmin(candidate.user_id, connection)) return false;
+  if (!candidate || !await activeAdmin(candidate.user_id, connection) || !await allowedCallback(client.redirect_uri, connection, true)) return false;
   const row = await one('SELECT * FROM oauth_codes WHERE token_hash = ? AND client_id = ? AND expires_at > UTC_TIMESTAMP() FOR UPDATE', [tokenHash, client.id], connection);
   if (!row || row.redirect_uri !== body.redirect_uri || row.challenge !== pkceDigest(body.code_verifier)) return false;
   const id = randomUUID();
@@ -142,7 +144,7 @@ async function rotateToken(body, client, access, refresh, connection) {
       (body.scope !== undefined && body.scope !== scope)) return false;
   const refreshHash = digest(body.refresh_token);
   const row = await one('SELECT user_id FROM mcp_keys WHERE refresh_hash = ? AND client_id = ?', [refreshHash, client.id], connection);
-  if (!row || !await activeAdmin(row.user_id, connection)) return false;
+  if (!row || !await activeAdmin(row.user_id, connection) || !await allowedCallback(client.redirect_uri, connection, true)) return false;
   const changed = await all(`UPDATE mcp_keys SET token_hash = ?, tail = ?, expires_at = DATE_ADD(UTC_TIMESTAMP(), INTERVAL 8 HOUR), refresh_hash = ?
     WHERE refresh_hash = ? AND client_id = ? AND revoked_at IS NULL AND refresh_expires_at > UTC_TIMESTAMP()`,
   [digest(access), access.slice(-6), digest(refresh), refreshHash, client.id], connection);
@@ -152,3 +154,4 @@ async function rotateToken(body, client, access, refresh, connection) {
 async function activeAdmin(id, connection) {
   return privileged(await one('SELECT base_role, status FROM users WHERE id = ? FOR UPDATE', [id], connection));
 }
+

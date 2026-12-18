@@ -38,6 +38,11 @@ export function requireAdmin(req, res, next) {
   next();
 }
 
+export function requireOwner(req, res, next) {
+  if (!privileged(req.user) || req.user.base_role !== 'owner') throw new HttpError(403, 'Esta acción requiere acceso del propietario.');
+  next();
+}
+
 export function requirePermission(permission) {
   return (req, res, next) => {
     if (!can(req.user, permission)) throw new HttpError(403, 'Tu rol no tiene permiso para acceder a esta sección.');
@@ -50,3 +55,4 @@ export async function lockAdmin(user, connection) {
   if (!privileged(current)) throw new HttpError(403, 'Tu acceso de administración ya no está activo.');
   return current;
 }
+

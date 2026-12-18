@@ -1,3 +1,5 @@
+import { validRedirectUri } from './mcp/redirect-policy.js';
+
 const env = process.env;
 const local = new Set(['localhost', '127.0.0.1', '[::1]']);
 const url = new URL(env.APP_ORIGIN || 'http://localhost:3000');
@@ -10,11 +12,10 @@ const database = env.DATABASE_URL ? { uri: env.DATABASE_URL } :
 if (!env.DATABASE_URL && (!database.host || !database.database || !database.user || !database.password)) {
   throw new Error('Define DATABASE_URL o los parámetros DB_HOST, DB_NAME, DB_USER y DB_PASSWORD.');
 }
-const callbacks = (env.OAUTH_REDIRECT_URIS || '').split(',').map(value => value.trim()).filter(Boolean);
-if (callbacks.some(value => {
-  const parsed = new URL(value);
-  return parsed.protocol !== 'https:' || parsed.hash || parsed.username || parsed.password;
-})) throw new Error('OAUTH_REDIRECT_URIS requiere URLs HTTPS exactas.');
+const callbacks = [...new Set((env.OAUTH_REDIRECT_URIS || '').split(',').map(value => value.trim()).filter(Boolean))];
+if (callbacks.some(value => !validRedirectUri(value))) {
+  throw new Error('OAUTH_REDIRECT_URIS requiere URLs exactas HTTPS o HTTP loopback con puerto explícito.');
+}
 export const config = {
   origin: url.origin,
   secure: url.protocol === 'https:',
@@ -27,3 +28,4 @@ export const config = {
   callbacks,
   get resource() { return this.origin + '/mcp'; },
 };
+

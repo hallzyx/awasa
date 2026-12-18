@@ -87,9 +87,9 @@ export function FormDetail(model) {
   return <>
     <Heading title={form.title} description={form.description} back="/dashboard/forms" backLabel="Convocatorias">
       {editable && !form.published_at && <ActionLink href={formPath(form) + '/edit'}>Editar preguntas</ActionLink>}
-      {form.status === 'closed' && model.privileged(user) && <form method="post" action={formPath(form) + '/export.csv'}>
-        <Csrf value={csrf}/><Button type="submit" variant="outline"><Download/> Exportar respuestas (CSV)</Button>
-      </form>}
+      {form.status !== 'draft' && model.privileged(user) && ['CSV', 'XLSX'].map(format => <form key={format} method="post" action={formPath(form) + '/export.' + format.toLowerCase()}>
+        <Csrf value={csrf}/><Button type="submit" variant="outline"><Download/> Exportar respuestas ({format})</Button>
+      </form>)}
       {editable && <form method="post" action={formPath(form) + '/status'}>
         <Csrf value={csrf}/><Button name="status" value={form.status === 'open' ? 'closed' : 'open'} variant={form.status === 'open' ? 'outline' : 'default'}>
           {form.status === 'draft' ? 'Publicar convocatoria' : form.status === 'open' ? 'Cerrar convocatoria' : 'Reabrir convocatoria'}
@@ -156,7 +156,7 @@ function PublicQuestion({ item, values, error, profileLabels }) {
     return <div className="public-question">
       <label className="choice-row">
         <input {...attrs} type="checkbox" defaultChecked={value === checkedValue} value={checkedValue}/>
-        <span>{item.label}{isConsent && ' También autorizo que un servicio externo reciba y procese mis respuestas para apoyar la evaluación de mi postulación, según los criterios que defina el equipo de revisión. El equipo siempre toma la decisión final.'}</span>
+        <span>{item.label}{isConsent && ' También autorizo que un servicio externo reciba y procese mis respuestas, incluidos mis datos de identificación, contacto y enlaces, para apoyar la evaluación de mi postulación, según los criterios que defina el equipo de revisión. El equipo siempre toma la decisión final.'}</span>
       </label>
       {error && <p className="field-error" id={id + '-error'}>{error}</p>}
     </div>;
@@ -247,3 +247,4 @@ export function ApplicationView({ form, entry, csrf, privileged, user, queryPara
     </div>
   </>;
 }
+
