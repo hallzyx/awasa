@@ -407,13 +407,24 @@ test('un nuevo proveedor OAuth se autoriza desde el panel y cada admin conecta s
     await signIn(page);
     await page.goto('/dashboard/integrations');
     const guides = page.locator('.provider-list');
-    for (const provider of ['Claude Code', 'ChatGPT', 'Claude', 'Google Antigravity', 'Cursor', 'Otros clientes']) {
+    for (const provider of ['ChatGPT', 'Claude', 'Gemini', 'Otros clientes']) {
       await expect(guides.getByText(provider, { exact: true })).toBeVisible();
     }
-    await guides.locator('summary').filter({ hasText: 'Google Antigravity' }).click();
-    await expect(guides.getByText('serverUrl', { exact: false }).first()).toBeVisible();
+    await expect(guides.locator('summary')).toHaveCount(4);
+    for (const provider of ['Claude Code', 'Google Antigravity', 'Cursor']) {
+      await expect(guides.locator('summary').getByText(provider, { exact: true })).toHaveCount(0);
+    }
+    await guides.locator('summary').filter({ hasText: 'Gemini' }).click();
+    await expect(guides.getByText('no forma parte del piloto en Perú', { exact: false })).toBeVisible();
     await guides.locator('summary').filter({ hasText: 'Otros clientes' }).click();
-    await expect(guides.getByText('Streamable HTTP', { exact: false }).last()).toBeVisible();
+    const prompt = guides.locator('#mcp-setup-prompt');
+    await expect(prompt).toBeVisible();
+    await expect(prompt).toContainText(await page.locator('#mcp-endpoint').textContent());
+    await expect(prompt).toContainText('Streamable HTTP');
+    await expect(prompt).toContainText('tools/list');
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    await guides.getByRole('button', { name: 'Copiar prompt' }).click();
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(await prompt.textContent());
     expect((await request.post('/oauth/register', { data: registrationData })).status()).toBe(400);
     await page.getByLabel('Nombre del cliente').fill('Agente futuro');
     await page.getByLabel('URI de retorno OAuth').fill(managed);
