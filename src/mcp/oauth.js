@@ -17,6 +17,13 @@ const tokenSeconds = 8 * 60 * 60;
 const oauthLimit = rateLimit({ windowMs: 60 * 1000, limit: 40, standardHeaders: 'draft-8', legacyHeaders: false });
 const codeIsValid = value => typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value);
 const resourceMatches = value => value === undefined || value === config.resource;
+// State is opaque client data (RFC 6749), not a token issued by Awasa.
+// Gemini can send over 1 KiB. Bound its URL-encoded size to keep the login
+// continuation and response Location header within practical proxy limits.
+const maxStateLength = 4096;
+const validState = value => typeof value === 'string' && value.length > 0 &&
+  value.length <= maxStateLength && !/[\u0000-\u001f\u007f]/.test(value) &&
+  new URLSearchParams({ state: value }).toString().length <= maxStateLength + 'state='.length;
 
 function protectedResource(req, res) {
   res.json({ resource: config.resource, authorization_servers: [config.origin], bearer_methods_supported: ['header'], scopes_supported: [scope] });
@@ -95,7 +102,7 @@ async function authorization(req, res, params, post = false) {
   if (!client || !await allowedClientCallback(client, params.redirect_uri)) {
     throw new HttpError(400, 'La aplicación solicitante o su URL de retorno no están autorizadas.');
   }
-  if (typeof params.state !== 'string' || !params.state || params.state.length > 512) throw new HttpError(400, 'La solicitud OAuth requiere un estado válido.');
+  if (!validState(params.state)) throw new HttpError(400, 'La solicitud OAuth requiere un estado válido (hasta 4 KiB codificados). Inicia la conexión nuevamente desde tu asistente.');
   if (params.response_type !== 'code') return oauthRedirect(res, params, { error: 'unsupported_response_type' });
   if (!resourceMatches(params.resource) || params.code_challenge_method !== 'S256' || !codeIsValid(params.code_challenge)) {
     return oauthRedirect(res, params, { error: 'invalid_request' });

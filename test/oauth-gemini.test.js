@@ -5,6 +5,7 @@ process.env.DATABASE_URL ||= 'mysql://test:test@127.0.0.1:3306/test';
 const { validGeminiRegistration } = await import('../src/mcp/redirect-policy.js');
 const { oauthApi, oauthWeb } = await import('../src/mcp/oauth.js');
 const { oauthCallbacks } = await import('../src/mcp/callbacks.js');
+const { auth } = await import('../src/auth/router.js');
 const { authentication } = await import('../src/mcp/credentials.js');
 const { digest, pkceDigest } = await import('../src/auth/crypto.js');
 const { db } = await import('../src/db.js');
@@ -96,8 +97,13 @@ test('Gemini DCR over HTTP: owner switch, independent confidential clients, cons
   const app=express();
   app.use(oauthApi);
   app.use(express.urlencoded({extended:false}));
-  app.use((req,res,next)=>{req.user=user(loggedIn);next();});
-  app.use(oauthCallbacks,oauthWeb);
+  app.use((req,res,next)=>{
+    req.user=loggedIn ? user(loggedIn) : undefined;
+    res.set('Content-Security-Policy',"form-action 'self'");
+    res.render=(view,props)=>res.json({view,params:props.params,nextPath:props.nextPath});
+    next();
+  });
+  app.use(auth,oauthCallbacks,oauthWeb);
   app.get('/check',authentication,(req,res)=>res.sendStatus(204));
   app.use((err,req,res,next)=>res.status(err.status||500).json({error:err.message}));
   const listener=app.listen(0,'127.0.0.1');await new Promise(resolve=>listener.once('listening',resolve));
@@ -106,7 +112,9 @@ test('Gemini DCR over HTTP: owner switch, independent confidential clients, cons
   const register=(redirect_uris,token_endpoint_auth_method='client_secret_post')=>fetch(origin+'/oauth/register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({client_name:'Google',redirect_uris,token_endpoint_auth_method,grant_types:['authorization_code','refresh_token'],response_types:['code']})});
   const toggle=decision=>post('/integrations/providers/gemini',{decision});
   const verifier=randomBytes(32).toString('base64url');
-  const params=(client,redirect_uri)=>({client_id:client.client_id,redirect_uri,response_type:'code',state:'state',code_challenge_method:'S256',code_challenge:pkceDigest(verifier)});
+  // Google has been observed sending opaque state values over 1 KiB.
+  const longState=randomBytes(834).toString('base64url');
+  const params=(client,redirect_uri)=>({client_id:client.client_id,redirect_uri,response_type:'code',state:longState,code_challenge_method:'S256',code_challenge:pkceDigest(verifier)});
   const authorize=(client,uri,decision='allow')=>post('/oauth/authorize',{...params(client,uri),decision});
   const extractCode=response=>new URL(response.headers.get('location')).searchParams.get('code');
   const exchange=(client,code,uri,extra={})=>post('/oauth/token',{grant_type:'authorization_code',client_id:client.client_id,...(client.client_secret&&{client_secret:client.client_secret}),redirect_uri:uri,code,code_verifier:verifier,...extra});
@@ -126,9 +134,45 @@ test('Gemini DCR over HTTP: owner switch, independent confidential clients, cons
     assert.notEqual(second.client_id,client.client_id);assert.notEqual(second.client_secret,client.client_secret);
     // No callback reuse or substitution between users, even on a trusted Google host.
     assert.equal((await authorize(client,otherUris[0])).status,400);
+    // Reproduce the initial Gemini GET as an unauthenticated visitor, then the
+    // login continuation and consent GET. No external Google request is made.
+    loggedIn=null;
+    const encodedState = longState + ' +%&= ';
+    const authorizationQuery = new URLSearchParams({...params(client,uris[1]),state:encodedState});
+    const attempt=await fetch(origin+'/oauth/authorize?'+authorizationQuery,{redirect:'manual'});
+    assert.equal(attempt.status,303);
+    const loginUrl=new URL(attempt.headers.get('location'),origin);
+    assert.equal(loginUrl.pathname,'/login');
+    const nextPath=loginUrl.searchParams.get('next');
+    assert.equal(new URL(nextPath,origin).searchParams.get('state'),encodedState);
+    const loginView=await (await fetch(loginUrl)).json();
+    assert.equal(loginView.view,'login');
+    assert.equal(loginView.nextPath,nextPath);
     loggedIn='admin';
+    const afterLogin=await fetch(loginUrl,{redirect:'manual'});
+    assert.equal(afterLogin.headers.get('location'),nextPath);
+    const consentView=await (await fetch(origin+nextPath)).json();
+    assert.equal(consentView.view,'oauth-consent');
+    assert.equal(consentView.params.state,encodedState);
+    const specialConsent=await post('/oauth/authorize',{...consentView.params,decision:'deny'});
+    assert.equal(new URL(specialConsent.headers.get('location')).searchParams.get('state'),encodedState);
+    // Bounded, mandatory state: reject missing, duplicate, empty, overlong
+    // and control-character input, without silently truncating anything.
+    const query = new URLSearchParams(params(client,uris[0]));
+    for (const invalid of ['', 'a'.repeat(4097), '%'.repeat(1500), 'bad\nstate']) {
+      query.set('state',invalid);
+      assert.equal((await fetch(origin+'/oauth/authorize?'+query,{redirect:'manual'})).status,400);
+    }
+    query.delete('state');
+    assert.equal((await fetch(origin+'/oauth/authorize?'+query,{redirect:'manual'})).status,400);
+    query.append('state','one');query.append('state','two');
+    assert.equal((await fetch(origin+'/oauth/authorize?'+query,{redirect:'manual'})).status,400);
+    query.set('state','x'.repeat(4096));
+    assert.equal((await fetch(origin+'/oauth/authorize?'+query,{redirect:'manual'})).status,200);
     const denied=await authorize(client,uris[0],'deny');assert.equal(new URL(denied.headers.get('location')).searchParams.get('error'),'access_denied');
+    assert.equal(new URL(denied.headers.get('location')).searchParams.get('state'),longState);
     const auth=await authorize(client,uris[1]);assert.equal(auth.status,303);
+    assert.equal(new URL(auth.headers.get('location')).searchParams.get('state'),longState);
     const code=extractCode(auth);assert.ok(code);
     assert.equal((await exchange(client,code,uris[1],{client_secret:second.client_secret})).status,400);
     assert.equal((await exchange({...client,client_secret:undefined},code,uris[1])).status,400);

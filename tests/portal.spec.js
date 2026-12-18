@@ -470,7 +470,7 @@ test('un nuevo proveedor OAuth se autoriza desde el panel y cada admin conecta s
   }
 });
 
-test('Gemini: owner habilita DCR, cliente de seis destinos obtiene y revoca un token', async ({ page, request }) => {
+test('Gemini: owner habilita DCR, cliente de seis destinos obtiene y revoca un token con state largo', async ({ page, browser, request }) => {
   await signIn(page);
   await page.goto('/dashboard/integrations');
   const csrf = await page.locator('form[action="/logout"] input[name="_csrf"]').inputValue();
@@ -484,6 +484,7 @@ test('Gemini: owner habilita DCR, cliente de seis destinos obtiene y revoca un t
     return request.post('/oauth/register',{data:{client_name:'Google',redirect_uris:uris,token_endpoint_auth_method:'client_secret_post',
       grant_types:['authorization_code','refresh_token'],response_types:['code']}});
   }
+  const oauthPage = await browser.newPage({baseURL:origin});
   try {
     expect((await toggle('disable')).status()).toBe(303);
     expect((await submitRegistration()).status()).toBe(400);
@@ -496,14 +497,21 @@ test('Gemini: owner habilita DCR, cliente de seis destinos obtiene y revoca un t
     expect(redirect_uris).toEqual(uris);
     expect(client_secret).toMatch(/^[A-Za-z0-9_-]{43}$/);
     const verifier = randomBytes(32).toString('base64url');
-    const params = {client_id,redirect_uri:uris[1],response_type:'code',state:'gemini-e2e',
+    const params = {client_id,redirect_uri:uris[1],response_type:'code',state:randomBytes(834).toString('base64url') + ' +%&= ',
       code_challenge_method:'S256',code_challenge:createHash('sha256').update(verifier).digest('base64url'),scope:'recruitment:read'};
-    await page.goto('/oauth/authorize?'+new URLSearchParams(params));
-    await expect(page.getByRole('heading',{name:'Autorizar conexión MCP'})).toBeVisible();
-    const consent = await page.request.post('/oauth/authorize',{maxRedirects:0,form:{...params,_csrf:csrf,decision:'allow'}});
+    await oauthPage.goto('/oauth/authorize?'+new URLSearchParams(params));
+    await expect(oauthPage).toHaveURL(/\/login\?next=/);
+    await oauthPage.getByLabel('Correo electrónico').fill(ownerEmail);
+    await oauthPage.getByLabel('Contraseña', {exact:true}).fill(ownerPassword);
+    await oauthPage.getByRole('button',{name:'Iniciar sesión'}).click();
+    await expect(oauthPage.getByRole('heading',{name:'Autorizar conexión MCP'})).toBeVisible();
+    await expect(oauthPage.locator('input[name="state"]')).toHaveValue(params.state);
+    const consentCsrf = await oauthPage.locator('input[name="_csrf"]').inputValue();
+    const consent = await oauthPage.request.post('/oauth/authorize',{maxRedirects:0,form:{...params,_csrf:consentCsrf,decision:'allow'}});
     expect(consent.status()).toBe(303);
     const target = new URL(consent.headers().location);
     expect(target.origin+target.pathname).toBe(uris[1]);
+    expect(target.searchParams.get('state')).toBe(params.state);
     const form={grant_type:'authorization_code',client_id,client_secret,redirect_uri:uris[1],code:target.searchParams.get('code'),code_verifier:verifier};
     expect((await request.post('/oauth/token',{form:{...form,redirect_uri:uris[0]}})).status()).toBe(400);
     const exchanged=await request.post('/oauth/token',{form});
@@ -516,6 +524,7 @@ test('Gemini: owner habilita DCR, cliente de seis destinos obtiene y revoca un t
     expect((await request.get('/mcp',{headers:{Authorization:'Bearer '+token.access_token}})).status()).toBe(401);
     expect((await request.post('/oauth/token',{form:{grant_type:'refresh_token',client_id,client_secret,refresh_token:token.refresh_token}})).status()).toBe(400);
   } finally {
+    await oauthPage.close();
     await toggle(disabledInitially?'disable':'enable');
   }
 });
