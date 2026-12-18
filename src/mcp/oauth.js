@@ -1,5 +1,5 @@
 import express, { Router } from 'express';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { rateLimit } from 'express-rate-limit';
 import { config } from '../config.js';
 import { all, audit, one, transaction } from '../db.js';
@@ -7,8 +7,8 @@ import { lockAdmin, privileged } from '../auth/access.js';
 import { digest, pkceDigest, secret } from '../auth/crypto.js';
 import { HttpError, redirect, string, uuid } from '../http.js';
 import { scope } from './credentials.js';
-import { allowedCallback } from './callbacks.js';
-import { isLoopbackRedirect } from './redirect-policy.js';
+import { allowedCallback, allowedClientCallback, geminiEnabled } from './callbacks.js';
+import { isLoopbackRedirect, validGeminiRegistration } from './redirect-policy.js';
 
 export const oauthApi = Router();
 export const oauthWeb = Router();
@@ -30,7 +30,7 @@ oauthApi.get('/.well-known/oauth-authorization-server', (req, res) => {
     token_endpoint: config.origin + '/oauth/token',
     registration_endpoint: config.origin + '/oauth/register',
     response_types_supported: ['code'], grant_types_supported: grantTypes,
-    token_endpoint_auth_methods_supported: ['none'], code_challenge_methods_supported: ['S256'],
+    token_endpoint_auth_methods_supported: ['none', 'client_secret_post'], code_challenge_methods_supported: ['S256'],
     scopes_supported: [scope],
   });
 });
@@ -41,24 +41,44 @@ function bad(res, error, error_description) {
 
 oauthApi.post('/oauth/register', oauthLimit, express.json({ limit: '12kb' }), async (req, res) => {
   const body = req.body || {};
-  const callback = body.redirect_uris?.[0];
-  if (!Array.isArray(body.redirect_uris) || body.redirect_uris.length !== 1 || !await allowedCallback(callback)) {
-    return bad(res, 'invalid_redirect_uri', 'Configura en el portal la URI de retorno exacta de tu cliente.');
-  }
-  if ((body.token_endpoint_auth_method !== undefined && body.token_endpoint_auth_method !== 'none') ||
+  const uris = body.redirect_uris;
+  const authMethod = body.token_endpoint_auth_method ?? 'none';
+  if (!['none', 'client_secret_post'].includes(authMethod) ||
       (body.grant_types !== undefined && (!Array.isArray(body.grant_types) || !body.grant_types.every(type => grantTypes.includes(type)))) ||
       (body.response_types !== undefined && (!Array.isArray(body.response_types) || body.response_types.join(',') !== 'code'))) {
     return bad(res, 'invalid_client_metadata');
   }
-  const client = await transaction(async connection => {
+  if (!Array.isArray(uris) || !uris.length || uris.length > 6) {
+    return bad(res, 'invalid_redirect_uri', 'Se requiere una lista de hasta seis destinos de retorno.');
+  }
+  const callback = uris[0];
+  const gemini = validGeminiRegistration(uris);
+  const confidential = authMethod === 'client_secret_post';
+  const result = await transaction(async connection => {
+    // An exact manual destination continues working, independently of the
+    // Google policy. Multi-URI automatic registration is restricted to Gemini.
+    const automatic = gemini && await geminiEnabled(connection, true);
+    if (!automatic && (uris.length !== 1 || !await allowedCallback(callback, connection, true))) return null;
     const id = randomUUID();
-    const name = string(body.client_name).slice(0, 100) || 'Cliente MCP';
-    await all('INSERT INTO oauth_clients (id, name, redirect_uri) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE id = id', [id, name, callback], connection);
-    return one('SELECT id, name FROM oauth_clients WHERE redirect_uri = ?', [callback], connection);
+    const name = automatic ? 'Gemini' : string(body.client_name).slice(0, 100) || 'Cliente MCP';
+    if (!automatic && !confidential) {
+      // Keep stable IDs for existing public clients such as ChatGPT and Claude.
+      await all('INSERT INTO oauth_clients (id, name, redirect_uri) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE id = id', [id, name, callback], connection);
+      return { client: await one('SELECT id, name FROM oauth_clients WHERE redirect_uri = ?', [callback], connection) };
+    }
+    const clientSecret = confidential ? secret() : null;
+    await all(`INSERT INTO oauth_clients
+      (id, name, redirect_uri, redirect_uris_json, registration_policy, client_secret_hash)
+      VALUES (?, ?, NULL, ?, ?, ?)`, [id, name, JSON.stringify(uris), automatic ? 'gemini' : 'manual',
+      clientSecret ? digest(clientSecret) : null], connection);
+    return { client: { id, name }, clientSecret };
   });
+  if (!result) return bad(res, 'invalid_redirect_uri', 'Autoriza un destino exacto o habilita Gemini desde el portal.');
+  const { client, clientSecret } = result;
   res.status(201).json({
-    client_id: client.id, client_name: client.name, redirect_uris: [callback], scope,
-    token_endpoint_auth_method: 'none', grant_types: grantTypes, response_types: ['code'],
+    client_id: client.id, client_name: client.name, redirect_uris: uris, scope,
+    token_endpoint_auth_method: authMethod, grant_types: grantTypes, response_types: ['code'],
+    ...(clientSecret && { client_secret: clientSecret, client_secret_expires_at: 0 }),
   });
 });
 
@@ -72,7 +92,7 @@ function oauthRedirect(res, params, values) {
 
 async function authorization(req, res, params, post = false) {
   const client = uuid(params.client_id) && await one('SELECT * FROM oauth_clients WHERE id = ?', [params.client_id]);
-  if (!client || params.redirect_uri !== client.redirect_uri || !await allowedCallback(client.redirect_uri)) {
+  if (!client || !await allowedClientCallback(client, params.redirect_uri)) {
     throw new HttpError(400, 'La aplicación solicitante o su URL de retorno no están autorizadas.');
   }
   if (typeof params.state !== 'string' || !params.state || params.state.length > 512) throw new HttpError(400, 'La solicitud OAuth requiere un estado válido.');
@@ -87,15 +107,15 @@ async function authorization(req, res, params, post = false) {
   if (!privileged(req.user) || (post && req.body.decision !== 'allow')) return oauthRedirect(res, params, { error: 'access_denied' });
   if (!post) {
     const csp = res.get('Content-Security-Policy');
-    res.set('Content-Security-Policy', csp.replace("form-action 'self'", "form-action 'self' " + new URL(client.redirect_uri).origin));
-    return res.render('oauth-consent', { title: 'Autorizar conexión', params, client, callbackHost: new URL(client.redirect_uri).host, localCallback: isLoopbackRedirect(client.redirect_uri) });
+    res.set('Content-Security-Policy', csp.replace("form-action 'self'", "form-action 'self' " + new URL(params.redirect_uri).origin));
+    return res.render('oauth-consent', { title: 'Autorizar conexión', params, client, callbackHost: new URL(params.redirect_uri).host, localCallback: isLoopbackRedirect(params.redirect_uri) });
   }
   const code = secret();
   await transaction(async connection => {
     await lockAdmin(req.user, connection);
-    if (!await allowedCallback(client.redirect_uri, connection, true)) throw new HttpError(400, 'La URL de retorno ya no está autorizada.');
+    if (!await allowedClientCallback(client, params.redirect_uri, connection, true)) throw new HttpError(400, 'La URL de retorno ya no está autorizada.');
     await all('INSERT INTO oauth_codes (token_hash, user_id, client_id, redirect_uri, challenge, expires_at) VALUES (?, ?, ?, ?, ?, DATE_ADD(UTC_TIMESTAMP(), INTERVAL 5 MINUTE))',
-      [digest(code), req.user.id, client.id, client.redirect_uri, params.code_challenge], connection);
+      [digest(code), req.user.id, client.id, params.redirect_uri, params.code_challenge], connection);
   });
   oauthRedirect(res, params, { code });
 }
@@ -111,7 +131,7 @@ oauthApi.post('/oauth/token', oauthLimit, express.urlencoded({ extended: false, 
   if (!uuid(body.client_id)) return bad(res, 'invalid_client');
   if (!resourceMatches(body.resource)) return bad(res, 'invalid_target');
   const client = await one('SELECT * FROM oauth_clients WHERE id = ?', [body.client_id]);
-  if (!client || !await allowedCallback(client.redirect_uri)) return bad(res, 'invalid_client');
+  if (!client || !validClientSecret(client, body.client_secret)) return bad(res, 'invalid_client');
 
   const accessToken = 'sbg_at_' + secret();
   const refreshToken = 'sbg_rt_' + secret();
@@ -122,19 +142,25 @@ oauthApi.post('/oauth/token', oauthLimit, express.urlencoded({ extended: false, 
   res.json({ access_token: accessToken, token_type: 'Bearer', expires_in: tokenSeconds, refresh_token: refreshToken, scope });
 });
 
+function validClientSecret(client, supplied) {
+  if (!client.client_secret_hash) return supplied === undefined || supplied === '';
+  return /^[a-f0-9]{64}$/.test(client.client_secret_hash) && typeof supplied === 'string' && /^[A-Za-z0-9_-]{43}$/.test(supplied) &&
+    timingSafeEqual(Buffer.from(digest(supplied)), Buffer.from(client.client_secret_hash));
+}
+
 async function exchangeCode(body, client, access, refresh, connection) {
   if (!codeIsValid(body.code) || typeof body.code_verifier !== 'string' ||
-      !/^[A-Za-z0-9_.~-]{43,128}$/.test(body.code_verifier) || body.redirect_uri !== client.redirect_uri) return false;
+      !/^[A-Za-z0-9_.~-]{43,128}$/.test(body.code_verifier) || typeof body.redirect_uri !== 'string') return false;
   const tokenHash = digest(body.code);
   const candidate = await one('SELECT user_id FROM oauth_codes WHERE token_hash = ? AND client_id = ?', [tokenHash, client.id], connection);
-  if (!candidate || !await activeAdmin(candidate.user_id, connection) || !await allowedCallback(client.redirect_uri, connection, true)) return false;
+  if (!candidate || !await activeAdmin(candidate.user_id, connection) || !await allowedClientCallback(client, body.redirect_uri, connection, true)) return false;
   const row = await one('SELECT * FROM oauth_codes WHERE token_hash = ? AND client_id = ? AND expires_at > UTC_TIMESTAMP() FOR UPDATE', [tokenHash, client.id], connection);
   if (!row || row.redirect_uri !== body.redirect_uri || row.challenge !== pkceDigest(body.code_verifier)) return false;
   const id = randomUUID();
   await all('DELETE FROM oauth_codes WHERE token_hash = ?', [tokenHash], connection);
-  await all(`INSERT INTO mcp_keys (id, user_id, label, tail, token_hash, kind, expires_at, client_id, refresh_hash, refresh_expires_at)
-    VALUES (?, ?, ?, ?, ?, 'oauth', DATE_ADD(UTC_TIMESTAMP(), INTERVAL 8 HOUR), ?, ?, DATE_ADD(UTC_TIMESTAMP(), INTERVAL 30 DAY))`,
-  [id, row.user_id, client.name, access.slice(-6), digest(access), client.id, digest(refresh)], connection);
+  await all(`INSERT INTO mcp_keys (id, user_id, label, tail, token_hash, kind, expires_at, client_id, refresh_hash, refresh_expires_at, oauth_redirect_uri)
+    VALUES (?, ?, ?, ?, ?, 'oauth', DATE_ADD(UTC_TIMESTAMP(), INTERVAL 8 HOUR), ?, ?, DATE_ADD(UTC_TIMESTAMP(), INTERVAL 30 DAY), ?)`,
+  [id, row.user_id, client.name, access.slice(-6), digest(access), client.id, digest(refresh), body.redirect_uri], connection);
   await audit(row.user_id, 'mcp.oauth_connected', id, connection);
   return true;
 }
@@ -143,8 +169,8 @@ async function rotateToken(body, client, access, refresh, connection) {
   if (typeof body.refresh_token !== 'string' || !/^sbg_rt_[A-Za-z0-9_-]{43}$/.test(body.refresh_token) ||
       (body.scope !== undefined && body.scope !== scope)) return false;
   const refreshHash = digest(body.refresh_token);
-  const row = await one('SELECT user_id FROM mcp_keys WHERE refresh_hash = ? AND client_id = ?', [refreshHash, client.id], connection);
-  if (!row || !await activeAdmin(row.user_id, connection) || !await allowedCallback(client.redirect_uri, connection, true)) return false;
+  const row = await one('SELECT user_id, oauth_redirect_uri FROM mcp_keys WHERE refresh_hash = ? AND client_id = ?', [refreshHash, client.id], connection);
+  if (!row || !await activeAdmin(row.user_id, connection) || !await allowedClientCallback(client, row.oauth_redirect_uri ?? client.redirect_uri, connection, true)) return false;
   const changed = await all(`UPDATE mcp_keys SET token_hash = ?, tail = ?, expires_at = DATE_ADD(UTC_TIMESTAMP(), INTERVAL 8 HOUR), refresh_hash = ?
     WHERE refresh_hash = ? AND client_id = ? AND revoked_at IS NULL AND refresh_expires_at > UTC_TIMESTAMP()`,
   [digest(access), access.slice(-6), digest(refresh), refreshHash, client.id], connection);

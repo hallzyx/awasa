@@ -1,7 +1,7 @@
 // Presentation only: all providers use the same MCP endpoint and auth policy.
 // A new client needs an approved callback (OAuth) or personal Bearer token,
 // not new MCP handlers or a provider-specific authentication backend.
-export function connectionProviders(endpoint) {
+export function connectionProviders(endpoint, { geminiEnabled = false } = {}) {
   return [
     {
       id: 'chatgpt', name: 'ChatGPT', surface: 'Web y escritorio · OAuth', steps: [
@@ -19,8 +19,14 @@ export function connectionProviders(endpoint) {
       docs: 'https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp',
     },
     {
-      id: 'gemini', name: 'Gemini', surface: 'Web y móvil · Disponibilidad limitada',
-      note: 'Google limita los conectores MCP personalizados a cuentas personales en EE. UU., mayores de 18 años y en inglés. La conexión con Awasa aún no está validada; no forma parte del piloto en Perú.',
+      id: 'gemini', name: 'Gemini', surface: geminiEnabled ? 'Web y móvil · OAuth (piloto)' : 'Web y móvil · Pendiente de habilitar',
+      steps: geminiEnabled ? [
+        'En Gemini web, abre Aplicaciones conectadas y añade una aplicación personalizada.',
+        'Pega la URL del panel. Deja el ID y el secreto de cliente vacíos: Awasa admite el registro automático de Gemini.',
+        'Inicia sesión con tu propia cuenta de Awasa y autoriza la conexión.',
+      ] : undefined,
+      note: geminiEnabled ? 'Disponible si tu cuenta de Google admite conectores personalizados. La integración está en pruebas.' :
+        'El propietario debe habilitar Gemini una sola vez. No necesitas enviar tu correo ni copiar el callback individual.',
       docs: 'https://support.google.com/gemini/answer/17209137',
     },
     {
